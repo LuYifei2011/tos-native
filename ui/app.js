@@ -81,7 +81,7 @@ const prompts = {
 let page = "apps"
 let session = null
 let catalogReady = false
-let timer, lastInbox, nextCatalog = 0
+let timer, lastInbox, lastVolumes, nextCatalog = 0
 let authBusy = false, wasReady = false
 let waitingSince = 0, canReload = false
 
@@ -211,6 +211,37 @@ function size(v, rate = false) {
   return number(v) + " " + units[i] + (rate ? "/s" : "")
 }
 
+function showVolumes(volumes) {
+  const signature = JSON.stringify(volumes) ?? ""
+  if (signature === lastVolumes) return
+  lastVolumes = signature
+  const list = el("volumes")
+  const hasVolumes = !!volumes?.length
+  list.replaceChildren()
+  list.hidden = !hasVolumes
+  el("volumeMessage").hidden = hasVolumes
+  if (!hasVolumes) {
+    put("volumeMessage", volumes === undefined ? "正在读取存储卷…" :
+      volumes === null ? "暂时无法读取存储卷。" : "没有可显示的存储卷。")
+    return
+  }
+  for (const volume of volumes) {
+    const row = el("volumeTemplate").content.cloneNode(true)
+    row.querySelector(".volume-name").textContent = volume.name
+    const state = row.querySelector(".volume-state")
+    state.textContent = volume.status || "状态未知"
+    if (volume.tone) state.classList.add(volume.tone)
+    const meter = row.querySelector("meter")
+    meter.setAttribute("aria-label", volume.name + " 已用空间")
+    const validUsage = Number.isFinite(volume.usage)
+    meter.hidden = !validUsage
+    if (validUsage) meter.value = volume.usage
+    row.querySelector(".volume-usage").textContent = validUsage ? number(volume.usage) + "%" : ""
+    row.querySelector(".volume-capacity").textContent = (volume.used || "—") + " / " + (volume.total || "—")
+    list.append(row)
+  }
+}
+
 function showOverview(data) {
   for (const key of ["model", "version"]) put(key, data[key] || "—")
   const seconds = data.uptimeSeconds
@@ -224,20 +255,31 @@ function showOverview(data) {
   put("updated", last ? (Date.now() - last >= 20000 ? "更新中断 · " : "更新于 ") +
     new Date(last).toLocaleTimeString("zh-CN", {hour12: false}) :
     data.metrics ? "等待实时数据" : "实时数据暂不可用")
-  for (const id of ["cpu", "mem"]) {
+  for (const id of ["load", "cpu", "mem"]) {
     const used = live[id]?.used
-    const valid = Number.isFinite(used) && used <= 100
+    const valid = Number.isFinite(used) && (id === "load" || used <= 100)
     put(id, valid ? number(used) + "%" : "—")
-    el(id + "Bar").value = valid ? used : 0
+    el(id + "Bar").value = valid ? Math.min(used, 100) : 0
     el(id + "Bar").hidden = !valid
   }
+  const load = live.load?.used
+  let loadStatus = ""
+  if (Number.isFinite(load)) {
+    if (load >= 90) loadStatus = "运行堵塞"
+    else if (load >= 80) loadStatus = "运行缓慢"
+    else loadStatus = "运行流畅"
+  }
+  put("loadInfo", loadStatus)
   put("cpuInfo", live.cpu?.cores ? live.cpu.cores + " 核" : "")
   put("memInfo", live.mem?.total ? "总计 " + size(live.mem.total) : "")
   const temp = v => v > 0 ? number(v) + " °C" : "—"
   put("cpuTemp", temp(live.temp?.cpu))
   put("sysTemp", temp(live.temp?.system))
+  put("diskTemp", temp(live.temp?.disk))
+  put("fanSpeed", Number.isFinite(live.temp?.fan) ? number(live.temp.fan) + " RPM" : "—")
   for (const id of ["up", "down"]) put(id, size(live.net?.[id], true))
   for (const id of ["read", "write"]) put(id, size(live.disk?.[id], true))
+  showVolumes(data.volumes)
 }
 
 // 应用图标可能需要数秒。另行读取，避免阻塞会话检查；切账户后丢弃旧结果。

@@ -150,19 +150,31 @@ main { padding: clamp(18px, 4vw, 48px); }
 #clearNotifications:enabled:hover { color: var(--error); }
 dd, dl { margin: 0; font-variant-numeric: tabular-nums; }
 dt, .gauges small, #summary, #inbox time { color: var(--muted); font-size: 12px; }
-.facts, .gauges { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px 24px; padding: 26px 0; }
+.facts, .gauges { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px 24px; padding: 20px 0; }
 .facts dd { margin-top: 5px; font-size: 14px; overflow-wrap: anywhere; }
-.gauges { padding: 18px 0; }
+.gauges { grid-template-columns: repeat(3,minmax(0,1fr)); padding: 16px 0; }
 .gauges strong { font-size: 26px; font-weight: 560; font-variant-numeric: tabular-nums; }
 .gauges label { margin-bottom: 4px; }
 .gauges small { display: block; min-height: 16px; }
 meter { appearance: none; display: block; margin: 6px 0; width: 100%; height: 10px; }
 meter::-webkit-meter-bar { background: var(--track); border: none; border-radius: 5px; }
 meter::-webkit-meter-optimum-value { background: var(--cpu); border-radius: 5px; }
-#memBar::-webkit-meter-optimum-value { background: var(--memory); }
+#loadBar::-webkit-meter-optimum-value { background: var(--glyph); }
+#memBar::-webkit-meter-optimum-value, .volumes meter::-webkit-meter-optimum-value { background: var(--memory); }
+.io { margin-top: 10px; }
 .io > div { display: grid; grid-template-columns: 18% 41% 41%; align-items: center; border-top: 1px solid var(--line); padding: 14px 0; }
 .io dd { font-size: 12px; color: var(--muted); }
 .io b { color: var(--heading); font-size: 14px; font-weight: 560; margin-left: 5px; white-space: nowrap; }
+.overview-section { margin-top: 12px; }
+.sensors { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; padding: 12px 0 8px; }
+.sensors dd { margin-top: 4px; font-size: 16px; font-weight: 560; }
+.volumes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 24px; margin: 0; padding: 0; list-style: none; }
+.volumes li { min-width: 0; padding: 12px 0; }
+.volume-line { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; overflow-wrap: anywhere; }
+.volume-name { font-size: 14px; font-weight: 600; }
+.volume-state, .volume-capacity, .volume-usage { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.volume-state.active { color: var(--memory); }
+.volumes meter { height: 6px; }
 #messages { margin-top: 16px; }
 .inbox-summary { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .inbox-summary label { margin: 0; }
@@ -183,6 +195,13 @@ meter::-webkit-meter-optimum-value { background: var(--cpu); border-radius: 5px;
 .success { color: var(--success); }
 @media (max-height: 540px) { #pages:not([hidden]) ~ .device .case { display: none; } nav { margin-top: 18px; } }
 @media (max-width: 680px) { .io b { display: block; margin: 3px 0 0; } .row .kind { font-size: 11px; } nav button { gap: 7px; } }
+@media (max-width: 640px) {
+  .gauges { gap: 10px; }
+  .gauges strong { font-size: 22px; }
+  .sensors { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .volumes { grid-template-columns: 1fr; }
+  .volumes li + li { border-top: 1px solid var(--line); }
+}
 
 #waiting { margin-top: clamp(12px, 7vh, 64px); max-width: 390px; }
 #signin { margin-top: 22px; }

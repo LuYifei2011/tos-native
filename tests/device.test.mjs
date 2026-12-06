@@ -42,10 +42,11 @@ function fixture() {
       if (path === "/v2/otp/checkcode") nas.state = true
       if (path === "/v2/logout") nas.state = false
       const data = {
-        "/v2/lang/tos": { lng: { apps: { files: "文件" } } },
+        "/v2/lang/tos": { lng: { apps: { files: "文件" }, global: { lvm: "Volume" }, storage: { normal: "正常" } } },
         "/v2/login/state": nas.state === true,
         "/v2/desktop/init": { tosuser: nas.account, user_role: 1 },
         "/v2/system/board/system": [{ label: ["settings", "startTime"], value: "180" }],
+        "/v2/system/board/storage": nas.volumes ?? [],
         "/v2/app/list": { install_list: {} },
         "/v2/desktop/list": [{ className: "files", path: "/files", name: ["apps","files"] }],
         "/v2/otp/checkcode": true
@@ -169,13 +170,20 @@ test("metrics stop on leaving overview and a lost connection rebuilds subscripti
   const ws = nas.sockets[0]
   ws.start()
   ws.receive({type:4, data:events, is_ok:true})
+  assert.ok(ws.sent.some(f => f.data.action === "last" && f.data.topic === "load"))
+  ws.deliver(events, { topic: "load", data: { instant: { pro: "2.5", utilization: "8%" } } })
   ws.deliver(events, { topic: "cpu", data: { instant: { cpud:"0", cores:8 } } })
+  ws.deliver(events, { topic: "temp", data: { instant: { cpu: "55", sys: 36, fan: "0",
+    disk: [{ value: "-" }, { value: "42" }, { value: "39" }] } } })
   nas.now += 3000
   const snapshot = await read("overview")
   assert.equal(snapshot.uptimeSeconds, 183)
   assert.equal(snapshot.metrics.cpu.used, 0)
+  assert.equal(snapshot.metrics.load.used, 2.5)
+  const { at, ...hardware } = snapshot.metrics.temp
+  assert.deepEqual(hardware, { cpu: 55, system: 36, disk: 42, fan: 0 })
   await read()
-  assert.ok(ws.sent.some(f => f.data.action === "unsub" && f.data.topic === "cpu"))
+  assert.ok(ws.sent.some(f => f.data.action === "unsub" && f.data.topic === "load"))
   ws.deliver(events, { topic: "cpu", data: { instant: { cpud:99 } } })
   assert.deepEqual((await read("overview")).metrics, {})
   ws.onclose()
@@ -189,4 +197,32 @@ test("metrics stop on leaving overview and a lost connection rebuilds subscripti
   assert.ok(next.closed)
   nas.offline = false
   assert.notEqual((await read()).scope, snapshot.scope)
+})
+
+test("overview reads only data volumes and refreshes storage independently of the live metrics", async () => {
+  const { read, nas } = fixture()
+  const storagePath = "/v2/system/board/storage"
+  const makeVolume = (id, percent) => ({
+    prototype: [{ label: "${global,lvm}#" + id, value: { label: ["storage", "normal"], font_color: "#88bf14" } },
+      { value: "116.22 GB" }, { value: "1.68 TB" }, { value: "1.80 TB" }],
+    usage: { usage: percent }
+  })
+  nas.volumes = [makeVolume(10, "-"), makeVolume(0, "22%"), makeVolume(2, "6.5%")]
+  await read()
+  assert.ok(!nas.requests.some(([path]) => path === storagePath))
+  const { volumes } = await read("overview")
+  assert.deepEqual(volumes.map(v => v.name), ["Volume 2", "Volume 10"])
+  assert.deepEqual(volumes[0], { name: "Volume 2", status: "正常", tone: "success",
+    used: "116.22 GB", total: "1.80 TB", usage: 6.5 })
+  assert.equal(volumes[1].usage, null)
+  nas.volumes = []
+  assert.deepEqual((await read("overview")).volumes, volumes)
+  assert.deepEqual((await read("overview", "refresh")).volumes, [])
+
+  nas.rejectedPath = storagePath
+  nas.now += 16000
+  const unavailable = await read("overview")
+  assert.equal(unavailable.state, "ready")
+  assert.equal(unavailable.volumes, null)
+  assert.equal(unavailable.uptimeSeconds, 196)
 })

@@ -102,14 +102,31 @@
       </dl>
       <div class="section-title"><span>资源使用</span><span id="updated"></span></div>
       <div class="gauges">
+        <div><label for="loadBar">系统负载</label><strong id="load"></strong><meter id="loadBar" max="100"></meter><small id="loadInfo"></small></div>
         <div><label for="cpuBar">CPU</label><strong id="cpu"></strong><meter id="cpuBar" max="100"></meter><small id="cpuInfo"></small></div>
         <div><label for="memBar">内存</label><strong id="mem"></strong><meter id="memBar" max="100"></meter><small id="memInfo"></small></div>
       </div>
-      <dl class="io">
-        <div><dt>温度</dt><dd>CPU <b id="cpuTemp"></b></dd><dd>系统 <b id="sysTemp"></b></dd></div>
-        <div><dt>网络</dt><dd>接收 <b id="down"></b></dd><dd>发送 <b id="up"></b></dd></div>
-        <div><dt>磁盘</dt><dd>读取 <b id="read"></b></dd><dd>写入 <b id="write"></b></dd></div>
+      <h2 class="section-title overview-section">硬件</h2>
+      <dl class="sensors">
+        <div><dt>设备温度</dt><dd id="sysTemp"></dd></div>
+        <div><dt>CPU 温度</dt><dd id="cpuTemp"></dd></div>
+        <div><dt>最高磁盘温度</dt><dd id="diskTemp"></dd></div>
+        <div><dt>风扇转速</dt><dd id="fanSpeed"></dd></div>
       </dl>
+      <h2 class="section-title overview-section" id="volumesTitle">存储卷</h2>
+      <p id="volumeMessage"></p>
+      <ul id="volumes" class="volumes" role="list" aria-labelledby="volumesTitle" hidden></ul>
+      <dl class="io">
+        <div><dt>网络</dt><dd>接收 <b id="down"></b></dd><dd>发送 <b id="up"></b></dd></div>
+        <div><dt>磁盘 I/O</dt><dd>读取 <b id="read"></b></dd><dd>写入 <b id="write"></b></dd></div>
+      </dl>
+      <template id="volumeTemplate">
+        <li>
+          <div class="volume-line"><strong class="volume-name"></strong><span class="volume-state"></span></div>
+          <meter max="100"></meter>
+          <div class="volume-line"><span class="volume-capacity"></span><span class="volume-usage"></span></div>
+        </li>
+      </template>
     </section>
     <section id="messages" hidden>
       <div class="inbox-summary" id="inboxSummary" hidden>

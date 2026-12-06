@@ -2,7 +2,7 @@
 function messageBus(account, translate, sample) {
   const inbox = "tosd/v1/msg-center"
   const events = "tosd/v1/events"
-  const topics = ["cpu", "mem", "temp", "net", "disk"]
+  const topics = ["load", "cpu", "mem", "temp", "net", "disk"]
   let socket, id, subscribed, monitoring, wantMetrics, metrics
   let retry = 0, lastFrame, ping, pending, offset = 0, more = false, received = false
   let refreshInbox = false

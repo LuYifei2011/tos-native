@@ -9,9 +9,19 @@ function deviceClient(base) {
     const data = packet?.instant
     if (!data) return
     let sample
+    if (topic === "load") sample = { used: num(data.pro) }
     if (topic === "cpu") sample = { used: num(data.cpud), cores: num(data.cores) }
     if (topic === "mem") sample = { used: num(data.mem), total: num(data.memTotal) }
-    if (topic === "temp") sample = { cpu: num(data.cpu), system: num(data.sys) }
+    if (topic === "temp") {
+      let disk = null
+      if (Array.isArray(data.disk)) {
+        for (const sensor of data.disk) {
+          const value = num(sensor?.value)
+          if (value > (disk ?? 0)) disk = value
+        }
+      }
+      sample = { cpu: num(data.cpu), system: num(data.sys), disk, fan: num(data.fan) }
+    }
     if (topic === "net" && Array.isArray(data)) {
       const network = data.find(v => v?.if === "all")
       sample = { up: num(network?.up), down: num(network?.down) }
@@ -26,6 +36,7 @@ function deviceClient(base) {
   const marker = () => cookie("userName") + "|" + cookie("X-Csrf-Token")
   let language, publicKey, date, current, checked = 0, identity, challenge
   const icons = new Map()
+  const volumeTones = { "#88BF14": "success", "#0992F6": "active", "#EA0001": "error" }
 
   async function request(path, method = "GET", body) {
     const headers = { "X-Csrf-Token": cookie("X-Csrf-Token") }
@@ -50,6 +61,36 @@ function deviceClient(base) {
     if (!Array.isArray(key)) return text(key)
     return text(language?.[key[0]]?.[key[1]]) || text(key.at(-1))
   }
+
+  async function readVolumes(session, refresh) {
+    if (!refresh && session.volumesAt && Date.now() - session.volumesAt < 15000) return session.volumes
+    session.volumesAt = Date.now()
+    const board = await request("/v2/system/board/storage").catch(() => null)
+    if (!board?.code || !Array.isArray(board.data)) {
+      session.volumes = null
+      return null
+    }
+
+    const volumes = []
+    for (const item of board.data) {
+      const fields = item?.prototype
+      const label = text(fields?.[0]?.label)
+      if (!label || /#\s*0\s*$/.test(label)) continue // Volume #0 is the system partition.
+      const state = fields[0].value
+      const usage = num(item.usage?.usage)
+      const name = label.replace("${global,lvm}", text(language?.global?.lvm) || "Volume")
+        .replace(/\s*#\s*/, " ").trim()
+      volumes.push({ name,
+        status: translate(state?.label).replace(/(?:\.\.\.|…)+$/, ""),
+        tone: volumeTones[text(state?.font_color).toUpperCase()],
+        used: text(fields[1]?.value), total: text(fields[3]?.value),
+        usage: usage !== null && usage <= 100 ? usage : null })
+    }
+    volumes.sort((a, b) => a.name.localeCompare(b.name, "zh-CN", { numeric: true }))
+    session.volumes = volumes
+    return volumes
+  }
+
   function reset() {
     current?.bus?.stop()
     current = null
@@ -128,6 +169,7 @@ function deviceClient(base) {
       }
     }
     if (page === "messages" && live.inbox.unread) live.inbox.readError = s.readError
+    const volumes = page === "overview" ? readVolumes(s, action === "refresh") : undefined
     if (!s.at || (page === "overview" && (action === "refresh" || Date.now() - s.at > 60000))) {
       s.at = Date.now()
       // Some accounts cannot read system information. App access is independent.
@@ -137,13 +179,14 @@ function deviceClient(base) {
         s.clock = Date.now()
       }
     }
+    const storage = await volumes
     if (current !== s || identity !== marker()) return { state: "waiting" }
     const uptime = num(s.info.startTime)
     return { state: s.state, scope: s.scope, account: s.account, role: s.role,
       name: text(s.info.Device_Name_title) || s.name, model: text(s.info.model),
       version: text(s.info.TOSversion).split("-")[0],
       uptimeSeconds: uptime === null ? null : Math.floor(uptime + (Date.now() - s.clock) / 1000),
-      ...live }
+      volumes: storage, ...live }
   }
 
   async function catalog(withIcons, scope) {
