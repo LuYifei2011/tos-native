@@ -10,7 +10,7 @@
   --line: #dce5df;
   --button: #284a43;
   --hover: #e9f0eb;
-  --focus: #428472;
+  --focus: #4d7d73;
   --primary: #20594f;
   --primary-hover: #184b43;
   --on-primary: #ffffff;
@@ -48,7 +48,7 @@
     --line: #314143;
     --button: #d4e8e2;
     --hover: #273739;
-    --focus: #85d9c1;
+    --focus: #7eac9f;
     --primary: #96dabe;
     --primary-hover: #afe9d1;
     --on-primary: #0e342c;
@@ -90,7 +90,6 @@ aside { background: var(--sidebar); color: #e6f5ee; padding: clamp(15px, 3vw, 30
 #light { background: #80999a; width: 7px; height: 7px; border-radius: 50%; flex: none; }
 #light.on { background: #a2e8af; }
 main { padding: clamp(18px, 4vw, 48px); min-width: 0; overflow: auto; overscroll-behavior: contain; }
-main:focus-visible { outline-offset: -3px; }
 #setup { margin-top: clamp(28px, 14vh, 120px); max-width: 440px; }
 h1 { margin: 0; color: var(--heading); font-size: clamp(28px, 4vw, 39px); font-weight: 620; letter-spacing: -1.5px; }
 p { font-size: 14px; line-height: 1.75; color: var(--muted); }
@@ -102,7 +101,13 @@ input::placeholder { color: var(--muted); opacity: 1; }
 #address { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 14px; }
 button { cursor: pointer; background: transparent; color: var(--button); padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
 button:hover { background: var(--hover); }
-:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+input:not([type="checkbox"]):focus-visible { border-color: var(--focus); outline-width: 1px; outline-offset: 0; }
+/* Mark the keyboard-scrollable pane along the sidebar edge. */
+main:focus-visible { outline-color: transparent; outline-offset: -2px; box-shadow: inset 2px 0 var(--focus); }
+@media (forced-colors: active) {
+  main:focus-visible { outline-color: Highlight; }
+}
 button:disabled { opacity: .58; cursor: default; }
 .primary { margin-top: 16px; background: var(--primary); color: var(--on-primary); border: none; padding: 12px 18px; font-weight: 600; }
 .primary:hover { background: var(--primary-hover); }
@@ -135,7 +140,7 @@ nav button { display: flex; gap: 10px; align-items: center; padding: 11px 10px; 
 nav svg, .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 nav button:hover, #connection button:hover { background: var(--nav-hover); }
 nav button[aria-current] { color: var(--nav-text); background: var(--nav-selected); font-weight: 650; }
-aside button:focus-visible { outline-color: #ace0c9; }
+aside button:focus-visible { outline-color: #8ab3a7; }
 #badge { margin-left: auto; font-size: 11px; min-width: 19px; text-align: center; font-weight: 650; color: #173e3b; background: #a5ddc2; padding: 2px 4px; border-radius: 5px; }
 #pages:not([hidden]) ~ .device .case { width: min(112px, 90%); }
 #deviceName, #host { overflow-wrap: anywhere; }
