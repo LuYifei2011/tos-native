@@ -10,7 +10,7 @@
       { "label": "main", "title": "TOS Native", "width": 820, "height": 620, "minWidth": 530, "minHeight": 450 }
     ],
     "security": {
-      "capabilities": [{ "identifier": "launcher", "windows": ["main"], "permissions": ["allow-connect", "allow-catalog", "allow-device-snapshot", "allow-clear-notifications", "allow-sign-in", "allow-sign-out", "allow-launch"] }],
+      "capabilities": [{ "identifier": "launcher", "windows": ["main"], "permissions": ["allow-connect", "allow-catalog", "allow-device-snapshot", "allow-clear-notifications", "allow-sign-in", "allow-sign-out", "allow-forget-connection", "allow-launch"] }],
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'"
     }
   },

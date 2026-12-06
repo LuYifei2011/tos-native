@@ -11,12 +11,24 @@
 <body>
   <aside>
     <div class="brand"><span class="mark" aria-hidden="true"></span>TOS Native</div>
+    <button id="switchProfile" popovertarget="profileMenu" aria-haspopup="dialog" hidden>
+      <span><strong id="switchDevice"></strong><small id="switchAccount"></small></span>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5.5 7.5 4.5 4.5 4.5-4.5"/></svg>
+    </button>
+    <div id="profileMenu" popover="auto" role="dialog" aria-label="切换设备与账户">
+      <div class="profile-search">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.25"/><path d="m12.5 12.5 4 4"/></svg>
+        <input type="search" id="profileSearch" autofocus aria-label="搜索设备或账户" placeholder="搜索设备或账户" autocomplete="off">
+      </div>
+      <div id="profileOptions"></div>
+      <button id="manageProfiles" aria-haspopup="dialog">管理设备与账户…</button>
+    </div>
     <nav id="pages" aria-label="设备功能" hidden>
       <button data-page="apps" aria-current="page"><svg viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z"/></svg>应用</button>
       <button data-page="overview"><svg viewBox="0 0 20 20"><path d="M2 15h16M2 10h4l3-6 3 8 2-4h4"/></svg>设备概览</button>
       <button data-page="messages"><svg viewBox="0 0 20 20"><path d="M4 8a6 6 0 0 1 12 0v4l2 2H2l2-2zM8 17h4"/></svg>通知中心 <span id="badge" hidden></span></button>
     </nav>
-    <div class="device" aria-hidden="true">
+    <div class="device" id="welcomeDevice" aria-hidden="true">
       <svg class="case" viewBox="-2 -26 148 123">
         <!-- 在正面坐标系中，后沿统一向右 40、向上 30，再一起投影。 -->
         <g transform="skewY(8)">
@@ -37,23 +49,20 @@
         </g>
       </svg>
     </div>
-    <strong id="deviceName"></strong>
-    <div id="host"></div>
-    <div class="server" role="status"><span id="light"></span><span id="session">设备未连接</span></div>
     <div id="connection" hidden>
       <button id="desktop">打开 TOS 桌面 ↗</button>
-      <button id="logout" hidden>退出登录</button>
-      <button id="change">切换设备</button>
+      <button id="logout" class="rail-icon" aria-label="退出当前账户" title="退出当前账户" hidden>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 3H4v14h5m-1-7h9m-4-4 4 4-4 4"/></svg>
+      </button>
     </div>
   </aside>
   <main id="content" tabindex="0">
     <section id="setup">
       <h1>连接到 TOS</h1>
-      <p>输入 NAS 地址，连接后登录设备账户。</p>
       <form id="connect">
         <label for="address">NAS 地址</label>
         <input id="address" type="text" inputmode="url" placeholder="http://tnas.local:8181" autocomplete="url" spellcheck="false" required>
-        <button id="connectBtn" class="primary">连接设备 <span aria-hidden="true">→</span></button>
+        <button id="connectBtn" class="primary">添加设备</button>
       </form>
     </section>
     <section id="waiting" hidden>
@@ -74,9 +83,10 @@
       </form>
       <button class="primary" id="resume" hidden>重新连接</button>
       <button id="cancelVerify" hidden>返回登录</button>
+      <button id="logoutOther" hidden>退出此会话</button>
     </section>
     <header hidden id="heading">
-      <h1 id="title"></h1>
+      <div class="page-title"><h1 id="title"></h1><span id="count"></span></div>
       <div class="header-actions">
         <button type="button" class="icon-button" id="refresh" aria-label="刷新" title="刷新">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 9a6.5 6.5 0 1 0-1.4 5.2M16.5 4.5V9H12"/></svg>
@@ -89,7 +99,6 @@
     <p id="status" role="status" aria-live="polite"></p>
     <section id="library" hidden>
       <div class="toolbar"><input type="search" aria-label="搜索应用" id="search" placeholder="搜索名称或应用 ID"></div>
-      <div class="section-title"><span>设备应用</span><span id="count"></span></div>
       <div id="apps"></div>
       <footer><label class="compat"><input type="checkbox" id="compat"> 以兼容模式打开内置应用</label></footer>
     </section>
@@ -97,7 +106,8 @@
       <dl class="facts">
         <div><dt>设备型号</dt><dd id="model"></dd></div>
         <div><dt>TOS 版本</dt><dd id="version"></dd></div>
-        <div><dt>当前账户</dt><dd id="who"></dd></div>
+        <div><dt>设备名称</dt><dd id="deviceName"></dd></div>
+        <div><dt>账户权限</dt><dd id="who"></dd></div>
         <div><dt>运行时间</dt><dd id="uptime"></dd></div>
       </dl>
       <div class="section-title"><span>资源使用</span><span id="updated"></span></div>
@@ -146,5 +156,43 @@
       </dialog>
     </section>
   </main>
+  <dialog id="profileDialog" aria-labelledby="profileTitle">
+    <header>
+      <h2 id="profileTitle">管理设备</h2>
+      <div class="header-actions">
+        <button type="button" class="primary" id="addDevice">添加设备</button>
+        <button type="button" class="icon-button" id="closeProfiles" aria-label="关闭">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>
+        </button>
+      </div>
+    </header>
+    <div id="profileListView">
+      <div id="deviceList"></div>
+    </div>
+    <form id="deviceEditor" hidden>
+      <label for="deviceAddress">NAS 地址</label>
+      <input id="deviceAddress" type="text" inputmode="url" placeholder="http://tnas.local:8181" autocomplete="url" spellcheck="false" required>
+      <label for="deviceAlias">设备别名（选填）</label>
+      <input id="deviceAlias" maxlength="80">
+      <section id="managedAccounts" aria-labelledby="accountsTitle" hidden>
+        <header><h3 id="accountsTitle">账户</h3><button type="button" id="addAccount">添加账户</button></header>
+        <ul id="accountList"></ul>
+      </section>
+      <p id="addressChange" hidden>更新地址会关闭这台设备的窗口。已保存的账户需重新登录。</p>
+      <div class="dialog-actions">
+        <button type="button" class="error" id="removeDevice" hidden>移除设备</button>
+        <button type="button" data-back>返回</button>
+        <button class="primary" id="saveDevice">保存</button>
+      </div>
+    </form>
+    <form id="profileRemoval" hidden>
+      <p id="removalNote"></p>
+      <div class="dialog-actions">
+        <button type="button" data-back>取消</button>
+        <button class="error" id="confirmRemoval">移除</button>
+      </div>
+    </form>
+    <p class="error" id="profileError" role="status"></p>
+  </dialog>
 </body>
 </html>

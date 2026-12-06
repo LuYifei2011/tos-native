@@ -57,8 +57,8 @@ function fixture() {
     }
   }
   const client = runInNewContext(code + '\ndeviceClient("https://nas.test/tos/")', env)
-  return { nas, client, read: async (page = "apps", action = "") =>
-    JSON.parse(JSON.stringify(await client.snapshot(page, action))) }
+  return { nas, client, read: async (page = "apps", action = "", account) =>
+    JSON.parse(JSON.stringify(await client.snapshot(page, action, account))) }
 }
 
 test("an OTP challenge cannot grant app access, and logout invalidates the scope", async () => {
@@ -68,6 +68,8 @@ test("an OTP challenge cannot grant app access, and logout invalidates the scope
   await client.submit({ enc: "test" }, "alice", false)
   assert.deepEqual(await read(), { state: "otp" })
   await assert.rejects(client.catalog(false))
+  await read("stop")
+  assert.deepEqual(await read(), { state: "otp" })
   await client.authContext(true)
   await client.submit({ enc: "test" }, "alice", true)
   const { scope } = await read()
@@ -77,6 +79,24 @@ test("an OTP challenge cannot grant app access, and logout invalidates the scope
   await client.logout(scope)
   assert.equal((await read()).state, "login")
   await assert.rejects(client.catalog(false, scope))
+})
+
+test("a session for another account cannot load profile data or clear notifications", async () => {
+  const { nas, client, read } = fixture()
+  nas.account = "bob"
+  const snapshot = await read("messages", "refresh", "alice")
+  assert.equal(snapshot.state, "mismatch")
+  assert.equal(snapshot.account, "bob")
+  assert.equal(snapshot.inbox, undefined)
+  assert.equal(nas.sockets.length, 0)
+
+  await assert.rejects(client.catalog(false, snapshot.scope, "alice"))
+  await assert.rejects(client.clearNotifications(snapshot.scope, "alice"))
+  assert.ok(!nas.requests.some(([path, method]) =>
+    path === "/v2/desktop/list" || method === "PUT" || method === "DELETE"))
+
+  await client.logout(snapshot.scope)
+  assert.equal((await read("apps", "", "alice")).state, "login")
 })
 
 test("notification paging uses raw offsets and isolates accounts", async () => {

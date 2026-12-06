@@ -1,7 +1,12 @@
 use tauri::{
-    menu::{AboutMetadata, Menu, MenuBuilder, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID},
+    menu::{
+        AboutMetadata, Menu, MenuBuilder, MenuItem, SubmenuBuilder, HELP_SUBMENU_ID,
+        WINDOW_SUBMENU_ID,
+    },
     AppHandle, Wry,
 };
+
+pub const SWITCH_PROFILE: &str = "switch-profile";
 
 pub fn build(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let package = app.package_info();
@@ -40,7 +45,16 @@ pub fn build(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let view = SubmenuBuilder::new(app, "显示")
         .fullscreen_with_text("切换全屏")
         .build()?;
+    let switch = MenuItem::with_id(
+        app,
+        SWITCH_PROFILE,
+        "切换设备与账户",
+        true,
+        Some("CmdOrCtrl+K"),
+    )?;
     let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "窗口")
+        .item(&switch)
+        .separator()
         .minimize_with_text("最小化")
         .maximize_with_text("缩放")
         .separator()

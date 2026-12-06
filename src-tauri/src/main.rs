@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod connection;
 #[cfg(target_os = "macos")]
 mod macos_menu;
 mod session;
+use connection::{Connection, Profile};
 use serde::{Deserialize, Serialize};
 use session::Client;
 use sha2::{Digest, Sha256};
@@ -101,10 +103,6 @@ fn hex(id: &[u8]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn login_label(base: &Url) -> String {
-    format!("nas-{}", hex(&key(&[base.as_str()])))
-}
-
 fn focus(window: &WebviewWindow) -> Result<(), String> {
     window
         .unminimize()
@@ -190,7 +188,7 @@ impl SearchTarget {
 // the logged-in catalog and build document URLs within this NAS profile.
 struct StandaloneBridge {
     kind: Standalone,
-    desktop: Url,
+    connection: Connection,
     entry: Url,
     app: tauri::AppHandle,
     label: String,
@@ -199,7 +197,7 @@ struct StandaloneBridge {
 
 impl StandaloneBridge {
     fn intercept(&self, next: &Url) -> bool {
-        if next.path() != self.desktop.path() {
+        if next.path() != self.connection.base.path() {
             return false;
         }
         let mut query = next.query_pairs();
@@ -276,21 +274,33 @@ impl StandaloneBridge {
         let Some(window) = self.app.get_webview_window(&self.label) else {
             return;
         };
-        let desktop = self.desktop.clone();
+        let connection = self.connection.clone();
         let entry = self.entry.clone();
         tauri::async_runtime::spawn(async move {
             let Ok(source) = window.url() else { return };
-            if source.origin() != desktop.origin()
-                || (source.path() != entry.path() && source.path() != desktop.path())
+            if source.origin() != connection.base.origin()
+                || (source.path() != entry.path() && source.path() != connection.base.path())
             {
                 return;
             }
-            if let Err(error) = launch_id(&window, &desktop, &id, false, page, None).await {
+            if let Err(error) = launch_id(&window, &connection, &id, false, page, None).await {
                 let message = serde_json::to_string(&error).unwrap();
                 let _ = window.eval(format!("window.alert({message})"));
             }
         });
     }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn profile_directory(
+    window: &WebviewWindow,
+    profile: &[u8; 16],
+) -> Result<std::path::PathBuf, String> {
+    let directory = window
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| e.to_string())?;
+    Ok(directory.join("profiles").join(hex(profile)))
 }
 
 fn create_remote(
@@ -300,7 +310,7 @@ fn create_remote(
     url: &Url,
     profile: [u8; 16],
     script: Option<String>,
-    standalone: Option<(Standalone, &Url)>,
+    standalone: Option<(Standalone, &Connection)>,
     app_entry: Option<&Entry>,
 ) -> Result<(), String> {
     if let Some(window) = parent.app_handle().get_webview_window(label) {
@@ -328,14 +338,16 @@ fn create_remote(
         min_height = min_height.min(height);
     }
     let origin = url.origin();
-    let desktop_target = standalone.map(|(_, base)| base.clone()).or_else(|| {
-        (label.starts_with("nas-") || (label.starts_with("app-") && script.is_some()))
-            .then(|| url.clone())
-    });
-    let bridge = standalone.map(|(kind, base)| {
+    let desktop_target = standalone
+        .map(|(_, connection)| connection.base.clone())
+        .or_else(|| {
+            (label.starts_with("nas-") || (label.starts_with("app-") && script.is_some()))
+                .then(|| url.clone())
+        });
+    let bridge = standalone.map(|(kind, connection)| {
         Arc::new(StandaloneBridge {
             kind,
-            desktop: base.clone(),
+            connection: connection.clone(),
             entry: url.clone(),
             app: parent.app_handle().clone(),
             label: label.to_owned(),
@@ -430,7 +442,9 @@ fn create_remote(
             }
             // TOS-PATCH(document-open) 兼容微前端可能直接调用原始 window.open，因此原生侧也接收 OnlyOffice 的文档路径。
             if let Some(files) = bridge.as_ref().filter(|b| b.kind == Standalone::Files) {
-                if url.origin() == files.desktop.origin() && url.path() == "/OnlyOffice/editor" {
+                if url.origin() == files.connection.base.origin()
+                    && url.path() == "/OnlyOffice/editor"
+                {
                     if let Some((_, path)) = url.query_pairs().find(|(key, _)| key == "fileName") {
                         files.open("OnlyOffice".into(), LaunchPage::Document(path.into_owned()));
                     }
@@ -442,29 +456,22 @@ fn create_remote(
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     let builder = builder.profile_identifier(profile);
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let builder = builder.data_directory(
-        parent
-            .path()
-            .app_local_data_dir()
-            .map_err(|e| e.to_string())?
-            .join("profiles")
-            .join(hex(&profile)),
-    );
+    let builder = builder.data_directory(profile_directory(parent, &profile)?);
     let builder = match script {
         Some(js) => builder.initialization_script(js),
         None => builder,
     };
     let window = builder.build().map_err(|e| e.to_string())?;
     // TOS-PATCH(builtin-loader) 同源入口也可能返回错误页；直载窗口一直没有固件就绪信号时，导航回原加载器。
-    if let Some(bridge) = bridge.filter(|bridge| bridge.entry != bridge.desktop) {
+    if let Some(bridge) = bridge.filter(|bridge| bridge.entry != bridge.connection.base) {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_secs(20)).await;
             if !bridge.ready.load(Ordering::Relaxed)
                 && window
                     .url()
-                    .is_ok_and(|url| url.path() != bridge.desktop.path())
+                    .is_ok_and(|url| url.path() != bridge.connection.base.path())
             {
-                let _ = window.navigate(bridge.desktop.clone());
+                let _ = window.navigate(bridge.connection.base.clone());
             }
         });
     }
@@ -474,23 +481,27 @@ fn create_remote(
 #[tauri::command]
 async fn connect(
     window: WebviewWindow,
-    address: String,
+    profile: Profile,
     reload: Option<bool>,
 ) -> Result<(), String> {
     check_launcher(&window)?;
-    let base = desktop_url(&address)?;
+    let connection = Connection::try_from(profile)?;
+    let _guard = connection.enter().await?;
+    let label = connection.label("nas");
     if reload == Some(true) {
-        if let Some(desktop) = window.app_handle().get_webview_window(&login_label(&base)) {
-            desktop.navigate(base).map_err(|e| e.to_string())?;
+        if let Some(desktop) = window.app_handle().get_webview_window(&label) {
+            desktop
+                .navigate(connection.base)
+                .map_err(|e| e.to_string())?;
             return focus(&desktop);
         }
     }
     create_remote(
         &window,
-        &login_label(&base),
-        "TOS 登录与桌面",
-        &base,
-        key(&["tos", base.as_str()]),
+        &label,
+        &connection.window_title("TOS 登录与桌面"),
+        &connection.base,
+        connection.store,
         None,
         None,
         None,
@@ -500,27 +511,35 @@ async fn connect(
 #[tauri::command]
 async fn device_snapshot(
     window: WebviewWindow,
-    address: String,
+    profile: Profile,
     page: String,
     action: String,
 ) -> Result<serde_json::Value, String> {
     check_launcher(&window)?;
-    let client = Client::open(&window, &desktop_url(&address)?).await?;
+    let connection = Connection::try_from(profile)?;
+    if page == "stop" {
+        return Client::stop(&window, &connection).await;
+    }
+    let client = Client::open(&window, &connection).await?;
     client
-        .call("snapshot", serde_json::json!([page, action]))
+        .call(
+            "snapshot",
+            serde_json::json!([page, action, connection.account]),
+        )
         .await
 }
 
 #[tauri::command]
 async fn catalog(
     window: WebviewWindow,
-    address: String,
+    profile: Profile,
     scope: String,
 ) -> Result<Vec<Entry>, String> {
     check_launcher(&window)?;
-    Ok(Client::open(&window, &desktop_url(&address)?)
+    let connection = Connection::try_from(profile)?;
+    Ok(Client::open(&window, &connection)
         .await?
-        .catalog(true, Some(&scope))
+        .catalog(true, Some(&scope), connection.account.as_deref())
         .await?
         .1)
 }
@@ -528,7 +547,7 @@ async fn catalog(
 #[tauri::command]
 async fn launch(
     window: WebviewWindow,
-    address: String,
+    profile: Profile,
     id: String,
     compatibility: Option<bool>,
     scope: String,
@@ -536,7 +555,7 @@ async fn launch(
     check_launcher(&window)?;
     launch_id(
         &window,
-        &desktop_url(&address)?,
+        &Connection::try_from(profile)?,
         &id,
         compatibility.unwrap_or(false),
         LaunchPage::Home,
@@ -547,12 +566,12 @@ async fn launch(
 
 fn open_document(
     window: &WebviewWindow,
-    base: &Url,
+    connection: &Connection,
     entry: &Entry,
     path: &str,
-    profile: [u8; 16],
     owner: &str,
 ) -> Result<(), String> {
+    let base = &connection.base;
     if !path.starts_with('/') || path.contains('\0') || entry.kind != Kind::Native {
         return Err("当前文件或编辑器入口无效".into());
     }
@@ -596,9 +615,9 @@ fn open_document(
     create_remote(
         window,
         &document_label,
-        &title,
+        &connection.window_title(&title),
         &document_url,
-        profile,
+        connection.store,
         script,
         None,
         Some(entry),
@@ -607,15 +626,18 @@ fn open_document(
 
 async fn launch_id(
     window: &WebviewWindow,
-    base: &Url,
+    connection: &Connection,
     id: &str,
     compatibility: bool,
     page: LaunchPage,
     scope: Option<&str>,
 ) -> Result<(), String> {
-    let client = Client::open(window, base).await?;
-    let (account, entries) = client.catalog(false, scope).await?;
-    let owner = hex(&key(&[base.as_str(), &account]));
+    let base = &connection.base;
+    let client = Client::open(window, connection).await?;
+    let (account, entries) = client
+        .catalog(false, scope, connection.account.as_deref())
+        .await?;
+    let owner = format!("{}-{}", hex(&connection.store), hex(&key(&[&account])));
     if scope.is_none() && !window.label().starts_with(&format!("app-{owner}-")) {
         return Err("账户已改变，请从启动器重新打开应用".into());
     }
@@ -626,9 +648,9 @@ async fn launch_id(
     if !entry.enabled {
         return Err("应用已停用，请先在 TOS 中启用".into());
     }
-    let mut profile = key(&["tos", base.as_str()]);
+    let mut profile = connection.store;
     if let LaunchPage::Document(path) = &page {
-        return open_document(window, base, &entry, path, profile, &owner);
+        return open_document(window, connection, &entry, path, &owner);
     }
     let compatibility = entry.kind == Kind::Builtin && compatibility;
     let label = format!(
@@ -739,7 +761,11 @@ async fn launch_id(
                 return Err("原生应用入口必须与 TOS 同源".into());
             }
             if matches!(kind, Kind::Docker | Kind::External) {
-                profile = key(&["web", base.as_str(), &account, id]);
+                profile = if connection.store == key(&["tos", base.as_str()]) {
+                    key(&["web", base.as_str(), &account, id])
+                } else {
+                    key(&["web-account", &owner, id])
+                };
             }
             (url, None)
         }
@@ -747,11 +773,11 @@ async fn launch_id(
     create_remote(
         window,
         &label,
-        &entry.name,
+        &connection.window_title(&entry.name),
         &url,
         profile,
         script,
-        standalone.map(|kind| (kind, base)),
+        standalone.map(|kind| (kind, connection)),
         Some(&entry),
     )
 }
@@ -759,12 +785,44 @@ async fn launch_id(
 fn main() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(macos_menu::build);
+    let builder = builder.menu(macos_menu::build).on_menu_event(|app, event| {
+        if event.id() == macos_menu::SWITCH_PROFILE {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = focus(&main);
+                let _ = main.eval("document.dispatchEvent(new Event('tos-switch-profile'))");
+            }
+        }
+    });
 
     builder
         .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                window.app_handle().exit(0);
+            let app = window.app_handle();
+            let has_remote_windows = || {
+                app.webview_windows().keys().any(|label| {
+                    label != "main" && label != window.label() && !label.starts_with("api-")
+                })
+            };
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. }
+                    if window.label() == "main" && has_remote_windows() =>
+                {
+                    api.prevent_close();
+                    #[cfg(target_os = "macos")]
+                    let _ = window.hide();
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = window.minimize();
+                }
+                tauri::WindowEvent::Destroyed if window.label() == "main" => app.exit(0),
+                tauri::WindowEvent::Destroyed
+                    if !window.label().starts_with("api-") && !has_remote_windows() =>
+                {
+                    if let Some(main) = app.get_webview_window("main") {
+                        if main.is_visible().is_ok_and(|visible| !visible) {
+                            let _ = focus(&main);
+                        }
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -774,8 +832,17 @@ fn main() {
             session::clear_notifications,
             session::sign_in,
             session::sign_out,
+            connection::forget_connection,
             launch
         ])
-        .run(tauri::generate_context!())
-        .expect("TOS Native 启动失败");
+        .build(tauri::generate_context!())
+        .expect("TOS Native 启动失败")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::RunEvent::Reopen { .. }) {
+                if let Some(main) = _app.get_webview_window("main") {
+                    let _ = focus(&main);
+                }
+            }
+        });
 }

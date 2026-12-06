@@ -1,9 +1,13 @@
+import { profileManager } from "./profiles.js"
+
 const el = id => document.getElementById(id)
 const invoke = (name, args) => window.__TAURI__.core.invoke(name, args)
 const kinds = { builtin: ["内置模块", "▦"], native: ["原生网页", "▤"], docker: ["Docker", "⬡"], external: ["外部网页", "↗"] }
-let address = ""
+let profile = null
 let entries = []
 let generation = 0
+const stopping = new Map()
+const authenticating = new Set()
 
 function status(message, error = false) {
   el("status").textContent = message
@@ -37,35 +41,25 @@ function render() {
     const name = document.createElement("strong")
     name.textContent = app.name
     names.append(name)
-    if (app.id !== app.name) {
-      const id = document.createElement("small")
-      id.textContent = app.id
-      names.append(id)
+    row.title = label + " · " + app.id
+    row.append(glyph, names)
+    if (!app.enabled) {
+      const kind = document.createElement("span")
+      kind.className = "kind"
+      kind.textContent = "已停用"
+      row.append(kind)
     }
-    const kind = document.createElement("span")
-    kind.className = "kind"
-    kind.textContent = app.enabled ? label : "已停用"
-    row.append(glyph, names, kind)
     row.onclick = async () => {
       const current = session
       row.disabled = true
       status("")
-      try { await invoke("launch", { address, scope: current.scope, id: app.id, compatibility: el("compat").checked }) }
+      try { await invoke("launch", { profile, scope: current.scope, id: app.id, compatibility: el("compat").checked }) }
       catch (error) { if (session === current) status(String(error), true) }
       finally { row.disabled = !app.enabled }
     }
     list.append(row)
   }
   if (!visible.length) list.textContent = needle ? "没有匹配的应用。" : "当前账户没有可打开的应用。"
-}
-
-function normalizedAddress(raw) {
-  const value = raw.trim()
-  const url = new URL(value.includes("://") ? value : "http://" + value)
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw Error("请输入有效的 HTTP 或 HTTPS 设备地址")
-  url.search = ""
-  url.hash = ""
-  return url.href
 }
 
 const screens = { apps: "library", overview: "overview", messages: "messages" }
@@ -75,6 +69,7 @@ const prompts = {
   login: ["登录设备", "使用这台 NAS 的账户登录。"],
   otp: ["验证身份", "输入身份验证器中的动态验证码。"],
   verify: ["需要设备验证", "请在设备页面完成验证，启动器会自动接续会话。"],
+  mismatch: ["账户不匹配", ""],
   expired: ["请重新登录", "之前的会话已结束。"],
   offline: ["连接中断", "暂时无法访问设备，正在重试。"]
 }
@@ -82,7 +77,7 @@ let page = "apps"
 let session = null
 let catalogReady = false
 let timer, lastInbox, lastVolumes, nextCatalog = 0
-let authBusy = false, wasReady = false
+let wasReady = false, logoutScope = null
 let waitingSince = 0, canReload = false
 
 function put(id, value) {
@@ -109,9 +104,9 @@ function clearAccount() {
 }
 
 function showPage() {
-  el("setup").hidden = !!address
-  el("connection").hidden = !address
-  el("waiting").hidden = !address || !!session
+  el("setup").hidden = !!profile
+  el("connection").hidden = !profile
+  el("waiting").hidden = !profile || !!session
   el("logout").hidden = !session
   el("pages").hidden = el("heading").hidden = !session
   el("clearNotifications").hidden = page !== "messages"
@@ -121,12 +116,17 @@ function showPage() {
     else b.removeAttribute("aria-current")
   }
   put("title", titles[page])
+  el("count").hidden = page !== "apps"
 }
 
-function showState(state) {
+function showState(state, otherAccount) {
   if (session) clearAccount()
+  if (state !== "mismatch") logoutScope = null
   if (state === "login" && wasReady) state = "expired"
-  const [title, hint] = prompts[state] || prompts.waiting
+  const [title, defaultHint] = prompts[state] || prompts.waiting
+  const hint = state === "mismatch" ? (profile.account ?
+    `当前会话使用「${otherAccount}」。退出此会话后可登录「${profile.account}」。` :
+    `「${otherAccount}」已在此设备的账户列表中。可直接切换到该账户，或退出此会话后登录其他账户。`) : defaultHint
   if (state !== "waiting") waitingSince = 0
   else waitingSince ||= Date.now()
   canReload = state === "offline" || (waitingSince > 0 && Date.now() - waitingSince >= 15000)
@@ -136,12 +136,11 @@ function showState(state) {
   el("verification").hidden = el("verification").disabled = !otp
   el("resume").hidden = !canReload && state !== "verify"
   el("cancelVerify").hidden = state !== "verify" && !otp
+  el("logoutOther").hidden = !logoutScope
   put("submitLogin", otp ? "验证" : "登录")
   put("resume", canReload ? "重新连接" : "打开设备验证 ↗")
-  put("session", title)
   put("reason", title)
-  put("guidance", hint + (!el("signin").hidden && address.startsWith("http:") ? " 当前连接使用 HTTP，请确认网络可信。" : ""))
-  el("light").className = "pending"
+  put("guidance", hint + (!el("signin").hidden && profile.address.startsWith("http:") ? " 当前连接使用 HTTP，请确认网络可信。" : ""))
   showPage()
 }
 
@@ -248,7 +247,8 @@ function showOverview(data) {
   put("uptime", Number.isSafeInteger(seconds) ?
     Math.floor(seconds / 86400) + " 天 " + new Date(seconds % 86400 * 1000).toISOString().slice(11, 19) :
     data.uptime || "—")
-  put("who", [data.account, data.role].filter(Boolean).join(" · ") || "—")
+  put("who", data.role || "—")
+  put("deviceName", data.name || "—")
   const samples = Object.entries(data.metrics || {})
   const live = Object.fromEntries(samples.filter(([, s]) => Date.now() - s.at < 20000))
   const last = Math.max(0, ...samples.map(([, s]) => s.at))
@@ -288,7 +288,7 @@ async function loadCatalog() {
   if (current.loading) return
   current.loading = true
   try {
-    const result = await invoke("catalog", { address, scope: current.scope })
+    const result = await invoke("catalog", { profile, scope: current.scope })
     if (current !== session) return
     catalogReady = result !== null
     if (catalogReady) {
@@ -312,30 +312,37 @@ async function loadCatalog() {
 
 async function poll(action = "") {
   clearTimeout(timer)
-  if (!address || authBusy) return
+  if (!profile || authenticating.has(profile.id)) return
   const run = ++generation
-  const target = address
+  const target = profile
   const active = document.hidden ? "apps" : page
   try {
-    const data = await invoke("device_snapshot", { address: target, page: active, action })
+    const stop = stopping.get(target.id)
+    if (stop) await stop
     if (run !== generation) return
+    const data = await invoke("device_snapshot", { profile: target, page: active, action })
+    if (run !== generation) return
+    if (data?.state === "mismatch" ||
+        (data?.state === "ready" && !target.account && profiles.hasAccount(target.id, data.account))) {
+      logoutScope = data.scope
+      showState("mismatch", data.account)
+      return
+    }
     if (data?.state !== "ready" || !data.scope) {
       showState(data?.state)
       return
     }
+    profiles.recordIdentity(target.id, data.account, data.name)
     if (session?.scope !== data.scope) {
       clearAccount()
       session = { scope: data.scope }
-      el("signin").reset()
+      logoutScope = null
+      resetSignIn()
       wasReady = true
       waitingSince = 0
-      localStorage.setItem("nas", address)
       put("apps", "正在加载应用列表…")
       showPage()
     }
-    put("deviceName", data.name || data.model)
-    put("session", data.account ? data.account + " · 已登录" : "已登录")
-    el("light").className = "on"
     session.inbox = data.inbox
     showInbox(data.inbox)
     if (active === "overview") showOverview(data)
@@ -350,19 +357,60 @@ async function poll(action = "") {
   }
 }
 
-el("address").value = localStorage.getItem("nas") || ""
-el("connect").onsubmit = async event => {
-  event.preventDefault()
-  el("connectBtn").disabled = true
-  try {
-    const target = normalizedAddress(el("address").value)
-    address = target
-    put("host", new URL(address).host)
-    status("")
+const profiles = profileManager({
+  onSelect: selectProfile,
+  async onForget(removed) {
+    const results = await Promise.allSettled(removed.map(profile => invoke("forget_connection", { profile })))
+    const failure = results.find(result => result.status === "rejected")
+    if (failure) {
+      const message = "配置已移除。清理窗口或本机会话失败。 " + String(failure.reason)
+      if (el("profileDialog").open) profiles.showError(message)
+      else status(message, true)
+    }
+  }
+})
+
+function resetSignIn() {
+  el("signin").reset()
+  el("username").value = profile?.account || ""
+  el("username").readOnly = !!profile?.account
+}
+
+function updateAuthControls() {
+  const busy = !!profile && authenticating.has(profile.id)
+  for (const id of ["submitLogin", "logout", "logoutOther", "desktop", "cancelVerify"]) el(id).disabled = busy
+}
+
+function selectProfile(next) {
+  const previous = profile
+  profile = next
+  if (previous?.id === next?.id) return
+  generation++
+  clearTimeout(timer)
+  if (previous) {
+    const stop = invoke("device_snapshot", { profile: previous, page: "stop", action: "" }).catch(() => {})
+    stopping.set(previous.id, stop)
+    stop.finally(() => { if (stopping.get(previous.id) === stop) stopping.delete(previous.id) })
+  }
+  wasReady = false
+  waitingSince = 0
+  if (!next) page = "apps"
+  clearAccount()
+  resetSignIn()
+  updateAuthControls()
+  el("content").scrollTo(0, 0)
+  if (next) {
     showState("waiting")
-    poll()
-  } catch (error) { status(String(error), true) }
-  finally { el("connectBtn").disabled = false }
+    poll("refresh")
+  } else {
+    showPage()
+  }
+}
+
+el("connect").onsubmit = event => {
+  event.preventDefault()
+  try { profiles.addDevice(el("address").value); el("connect").reset() }
+  catch (error) { status(String(error), true) }
 }
 for (const button of el("pages").children) button.onclick = () => {
   page = button.dataset.page
@@ -385,7 +433,7 @@ el("clearForm").onsubmit = async event => {
   showInbox(current.inbox)
   status("正在清空通知…")
   try {
-    await invoke("clear_notifications", { address, scope: current.scope })
+    await invoke("clear_notifications", { profile, scope: current.scope })
     if (session === current && page === "messages") status("")
   } catch (error) {
     if (session === current && page === "messages") status("清空通知失败。" + String(error), true)
@@ -398,56 +446,53 @@ el("clearForm").onsubmit = async event => {
   }
 }
 async function authenticate(command, args) {
-  if (authBusy) return
-  authBusy = true
+  const target = profile
+  if (!target || authenticating.has(target.id)) return
+  authenticating.add(target.id)
   generation++
   clearTimeout(timer)
-  for (const id of ["submitLogin", "logout", "change", "desktop", "cancelVerify"]) el(id).disabled = true
+  updateAuthControls()
   status(command === "sign_in" ? "正在验证…" : "正在退出…")
   try {
-    await invoke(command, { address, ...args })
+    await invoke(command, { profile: target, ...args })
+    if (profile?.id !== target.id) return
     if (command === "sign_out") {
       wasReady = false
       clearAccount()
       showState("login")
     }
     status("")
-  } catch (error) { status(String(error), true) }
+  } catch (error) {
+    if (profile?.id === target.id) status(String(error), true)
+  }
   finally {
-    authBusy = false
-    for (const id of ["submitLogin", "logout", "change", "desktop", "cancelVerify"]) el(id).disabled = false
-    poll("refresh")
+    authenticating.delete(target.id)
+    if (profile?.id === target.id) {
+      updateAuthControls()
+      poll("refresh")
+    }
   }
 }
 el("signin").onsubmit = event => {
   event.preventDefault()
   const otp = !el("verification").disabled
+  const username = el("username").value.trim()
+  if (!otp && profiles.hasAccount(profile.id, username)) {
+    el("password").value = ""
+    status("此账户已保存，可从「设备与账户」直接切换。", true)
+    return
+  }
   const secret = el(otp ? "code" : "password").value
   el("code").value = el("password").value = ""
-  authenticate("sign_in", { otp, secret, username: el("username").value, remember: el("remember").checked })
+  authenticate("sign_in", { otp, secret, username, remember: el("remember").checked })
 }
 el("logout").onclick = () => authenticate("sign_out", { scope: session.scope })
+el("logoutOther").onclick = () => authenticate("sign_out", { scope: logoutScope })
 el("cancelVerify").onclick = () => { status(""); poll("cancel") }
 el("desktop").onclick = () => {
-  const target = address
-  invoke("connect", { address }).catch(e => { if (target === address) status(String(e), true) })
+  const target = profile
+  invoke("connect", { profile: target }).catch(e => { if (profile?.id === target.id) status(String(e), true) })
 }
 el("resume").onclick = () => canReload ? poll("refresh") : el("desktop").click()
 document.addEventListener("visibilitychange", () => poll())
-el("change").onclick = () => {
-  generation++
-  clearTimeout(timer)
-  invoke("device_snapshot", { address, page: "stop", action: "" }).catch(() => {})
-  el("signin").reset()
-  localStorage.removeItem("nas")
-  address = ""
-  page = "apps"
-  wasReady = false
-  waitingSince = 0
-  clearAccount()
-  showPage()
-  el("light").className = ""
-  put("session", "设备未连接")
-  put("host", "")
-  el("address").focus()
-}
+selectProfile(profiles.current())

@@ -7,6 +7,7 @@ fn main() {
         "clear_notifications",
         "sign_in",
         "sign_out",
+        "forget_connection",
         "launch",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))

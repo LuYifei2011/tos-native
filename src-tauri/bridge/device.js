@@ -139,23 +139,29 @@ function deviceClient(base) {
     session.bus.updateInbox(action, items)
   }
 
-  async function clearNotifications(scope) {
+  async function clearNotifications(scope, account) {
     const session = await check(true)
-    if (!session.scope || session.scope !== scope) throw Error("当前会话已改变，请重新打开通知中心")
+    if (!session.scope || session.scope !== scope || (account && session.account !== account)) {
+      throw Error("当前会话已改变，请重新打开通知中心")
+    }
     await updateNotifications(session, "clear")
     session.readError = ""
     session.readRetry = 0
   }
 
-  async function snapshot(page, action) {
+  async function snapshot(page, action, account) {
     if (page === "stop") {
-      reset()
-      challenge = null
+      current?.bus?.stop()
+      checked = 0
       return null
     }
     if (action === "cancel") challenge = { cancel: true }
     const s = await check(action === "refresh" || action === "cancel")
     if (!s.scope) return { state: s.state }
+    if (account && s.account !== account) {
+      s.bus.stop()
+      return { state: "mismatch", account: s.account, scope: s.scope }
+    }
     let live = s.bus.read(date, page, action)
     if (page === "messages" && live.inbox.unread &&
         (action === "refresh" || Date.now() >= (s.readRetry || 0))) {
@@ -170,7 +176,7 @@ function deviceClient(base) {
     }
     if (page === "messages" && live.inbox.unread) live.inbox.readError = s.readError
     const volumes = page === "overview" ? readVolumes(s, action === "refresh") : undefined
-    if (!s.at || (page === "overview" && (action === "refresh" || Date.now() - s.at > 60000))) {
+    if (!s.at || action === "refresh" || (page === "overview" && Date.now() - s.at > 60000)) {
       s.at = Date.now()
       // Some accounts cannot read system information. App access is independent.
       const board = await request("/v2/system/board/system").catch(() => null)
@@ -189,9 +195,11 @@ function deviceClient(base) {
       volumes: storage, ...live }
   }
 
-  async function catalog(withIcons, scope) {
+  async function catalog(withIcons, scope, account) {
     const s = await check(true)
-    if (!s.scope || (scope && scope !== s.scope)) throw Error("当前会话已改变，请刷新应用列表")
+    if (!s.scope || (scope && scope !== s.scope) || (account && s.account !== account)) {
+      throw Error("当前会话已改变，请刷新应用列表")
+    }
     const [tree, packages] = await Promise.all([
       request("/v2/desktop/list"), request("/v2/app/list")
     ])

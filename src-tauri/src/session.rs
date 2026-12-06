@@ -9,32 +9,22 @@ use rsa::{
     RsaPublicKey,
 };
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::LazyLock};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::OwnedMutexGuard;
 
 const ENDPOINT: &str = "/v2/Initialise/IsInitialise";
 const MESSAGES: &str = include_str!("../bridge/messages.js");
-static LOCKS: LazyLock<Mutex<HashMap<String, Arc<AsyncMutex<()>>>>> =
-    LazyLock::new(Default::default);
-
-// Serialize auth, snapshots and launch checks for a device. The invisible JSON
+// Serialize auth, snapshots and launch checks for one account. The invisible JSON
 // document gives fetch and WebSocket the exact cookie store used by the apps.
 pub struct Client {
     view: WebviewWindow,
-    _guard: OwnedMutexGuard<()>,
+    _guard: OwnedMutexGuard<bool>,
 }
 
 impl Client {
-    pub async fn open(parent: &WebviewWindow, base: &Url) -> Result<Self, String> {
-        let profile = key(&["tos", base.as_str()]);
-        let label = format!("api-{}", hex(&profile));
-        let lock = LOCKS
-            .lock()
-            .unwrap()
-            .entry(label.clone())
-            .or_default()
-            .clone();
-        let guard = lock.lock_owned().await;
+    pub async fn open(parent: &WebviewWindow, connection: &Connection) -> Result<Self, String> {
+        let label = connection.label("api");
+        let guard = connection.enter().await?;
+        let base = &connection.base;
         let endpoint = base.join(ENDPOINT).map_err(|e| e.to_string())?;
         let view = if let Some(view) = parent.app_handle().get_webview_window(&label) {
             view
@@ -52,7 +42,7 @@ impl Client {
                 &label,
                 "TOS 设备会话",
                 &endpoint,
-                profile,
+                connection.store,
                 Some(script),
                 None,
                 None,
@@ -66,6 +56,21 @@ impl Client {
             view,
             _guard: guard,
         })
+    }
+
+    pub async fn stop(parent: &WebviewWindow, connection: &Connection) -> Result<Value, String> {
+        let guard = connection.enter().await?;
+        let Some(view) = parent
+            .app_handle()
+            .get_webview_window(&connection.label("api"))
+        else {
+            return Ok(Value::Null);
+        };
+        let client = Self {
+            view,
+            _guard: guard,
+        };
+        client.call("snapshot", json!(["stop"])).await
     }
 
     async fn eval(&self, script: String) -> Result<Value, String> {
@@ -138,8 +143,9 @@ impl Client {
         &self,
         icons: bool,
         scope: Option<&str>,
+        account: Option<&str>,
     ) -> Result<(String, Vec<Entry>), String> {
-        let entries = self.call("catalog", json!([icons, scope])).await?;
+        let entries = self.call("catalog", json!([icons, scope, account])).await?;
         serde_json::from_value(entries).map_err(|_| "设备应用列表格式无效".into())
     }
 }
@@ -220,7 +226,7 @@ fn encrypt(
 #[tauri::command]
 pub async fn sign_in(
     window: WebviewWindow,
-    address: String,
+    profile: Profile,
     username: String,
     secret: String,
     remember: bool,
@@ -230,22 +236,34 @@ pub async fn sign_in(
     if secret.is_empty() || secret.len() > 4096 || (!otp && username.trim().is_empty()) {
         return Err("请输入有效的登录信息".into());
     }
-    let client = Client::open(&window, &desktop_url(&address)?).await?;
+    let connection = Connection::try_from(profile)?;
+    let client = Client::open(&window, &connection).await?;
     let context = client.call("authContext", json!([otp])).await?;
     let user = if otp {
         context["username"].as_str().ok_or("请重新登录")?
     } else {
         username.trim()
     };
+    if connection
+        .account
+        .as_deref()
+        .is_some_and(|account| user != account)
+    {
+        return Err("请使用此处保存的账户登录".into());
+    }
     let body = encrypt(&context, user, &secret, remember, otp)?;
     client.call("submit", json!([body, user, otp])).await?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn sign_out(window: WebviewWindow, address: String, scope: String) -> Result<(), String> {
+pub async fn sign_out(
+    window: WebviewWindow,
+    profile: Profile,
+    scope: String,
+) -> Result<(), String> {
     check_launcher(&window)?;
-    Client::open(&window, &desktop_url(&address)?)
+    Client::open(&window, &Connection::try_from(profile)?)
         .await?
         .call("logout", json!([scope]))
         .await?;
@@ -255,13 +273,14 @@ pub async fn sign_out(window: WebviewWindow, address: String, scope: String) -> 
 #[tauri::command]
 pub async fn clear_notifications(
     window: WebviewWindow,
-    address: String,
+    profile: Profile,
     scope: String,
 ) -> Result<(), String> {
     check_launcher(&window)?;
-    Client::open(&window, &desktop_url(&address)?)
+    let connection = Connection::try_from(profile)?;
+    Client::open(&window, &connection)
         .await?
-        .call("clearNotifications", json!([scope]))
+        .call("clearNotifications", json!([scope, connection.account]))
         .await?;
     Ok(())
 }
