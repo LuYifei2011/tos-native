@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TOS Native",
+  "version": "0.1.0",
+  "identifier": "io.github.luyifei2011.tos-native",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "label": "main", "title": "TOS Native", "width": 820, "height": 620, "minWidth": 530, "minHeight": 450 }
+    ],
+    "security": {
+      "capabilities": [{ "identifier": "launcher", "windows": ["main"], "permissions": ["allow-connect", "allow-catalog", "allow-device-snapshot", "allow-sign-in", "allow-sign-out", "allow-launch"] }],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
+    "macOS": { "minimumSystemVersion": "14.0" }
+  }
+}

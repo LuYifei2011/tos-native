@@ -1,0 +1,179 @@
+// Runs only in the launcher-owned, same-origin API context. No desktop or Vue runtime.
+function deviceClient(base) {
+  const text = (v, limit = 180) => typeof v === "string" && v !== "---" ? v.slice(0, limit) : ""
+  const num = v => {
+    if (typeof v === "string" && v.trim()) v = Number(v.replace(/%$/, ""))
+    return Number.isFinite(v) && v >= 0 ? v : null
+  }
+  function sample(topic, packet) {
+    const data = packet?.instant
+    if (!data) return
+    let sample
+    if (topic === "cpu") sample = { used: num(data.cpud), cores: num(data.cores) }
+    if (topic === "mem") sample = { used: num(data.mem), total: num(data.memTotal) }
+    if (topic === "temp") sample = { cpu: num(data.cpu), system: num(data.sys) }
+    if (topic === "net" && Array.isArray(data)) {
+      const network = data.find(v => v?.if === "all")
+      sample = { up: num(network?.up), down: num(network?.down) }
+    }
+    if (topic === "disk" && Array.isArray(data)) {
+      const disk = data.find(v => v?.fs === "all")
+      sample = { read: num(disk?.rs), write: num(disk?.ws) }
+    }
+    if (sample) return { ...sample, at: Date.now() }
+  }
+  const cookie = name => document.cookie.split(/; */).find(s => s.startsWith(name + "="))?.slice(name.length + 1) || ""
+  const marker = () => cookie("userName") + "|" + cookie("X-Csrf-Token")
+  let language, publicKey, date, current, checked = 0, identity, challenge
+  const icons = new Map()
+
+  async function request(path, method = "GET", body) {
+    const headers = { "X-Csrf-Token": cookie("X-Csrf-Token") }
+    if (body) {
+      headers["Content-Type"] = "application/json"
+      headers["X-Security-Code"] = btoa(body.date)
+    }
+    const response = await fetch("/v2/" + path, {
+      method, headers, credentials: "same-origin", redirect: "error", cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+      body: body && JSON.stringify({ enc: body.enc })
+    })
+    if (!response.ok) throw Error("设备请求失败（HTTP " + response.status + "）")
+    date = response.headers.get("Date") || date
+    publicKey = response.headers.get("X-Rsa-Token") || publicKey
+    const result = await response.json()
+    if (current?.scope && result.is_login === false && !["lang/tos", "login/state"].includes(path)) reset()
+    return result
+  }
+
+  function translate(key) {
+    if (!Array.isArray(key)) return text(key)
+    return text(language?.[key[0]]?.[key[1]]) || text(key.at(-1))
+  }
+  function reset() {
+    current?.bus?.stop()
+    current = null
+    checked = 0
+    icons.clear()
+  }
+  async function check(force) {
+    if (!force && current && identity === marker() &&
+        Date.now() - checked < (current.scope ? 30000 : 4000)) return current
+    if (!language || !cookie("X-Csrf-Token")) {
+      const lang = await request("lang/tos")
+      language = lang.data?.lng || {}
+    }
+    const state = await request("login/state")
+    if (state.code_num === 41 && !state.data) {
+      reset()
+      current = { state: challenge?.cancel ? "login" : challenge?.username ? "otp" : "verify" }
+    } else if (state.is_login !== true) {
+      reset()
+      current = { state: challenge?.firmware ? "verify" : "login" }
+    } else {
+      const init = await request("desktop/init")
+      const account = text(init.data?.tosuser)
+      if (!init.code || init.is_login === false || !account) throw Error("设备未返回当前账户")
+      challenge = null
+      if (current?.account !== account || identity !== marker()) {
+        reset()
+        document.cookie = "userName=" + encodeURIComponent(account) + "; Path=/; SameSite=Lax"
+        current = { state: "ready", account, scope: Math.random().toString(36).slice(2),
+          bus: messageBus(account, translate, sample), info: {} }
+      }
+      current.name = text(init.data.devname)
+      current.role = ["超级管理员", "管理员", "普通用户"][init.data.user_role] || ""
+    }
+    checked = Date.now()
+    identity = marker()
+    return current
+  }
+
+  async function snapshot(page, action) {
+    if (page === "stop") {
+      reset()
+      challenge = null
+      return null
+    }
+    if (action === "cancel") challenge = { cancel: true }
+    const s = await check(action === "refresh" || action === "cancel")
+    if (!s.scope) return { state: s.state }
+    const live = s.bus.read(date, page, action)
+    if (!s.at || (page === "overview" && (action === "refresh" || Date.now() - s.at > 60000))) {
+      s.at = Date.now()
+      // Some accounts cannot read system information. App access is independent.
+      const board = await request("system/board/system").catch(() => null)
+      if (board?.code && Array.isArray(board.data)) {
+        s.info = Object.fromEntries(board.data.map(item => [item.label?.[1], item.value]))
+        s.clock = Date.now()
+      }
+    }
+    if (current !== s || identity !== marker()) return { state: "waiting" }
+    const uptime = num(s.info.startTime)
+    return { state: s.state, scope: s.scope, account: s.account, role: s.role,
+      name: text(s.info.Device_Name_title) || s.name, model: text(s.info.model),
+      version: text(s.info.TOSversion).split("-")[0],
+      uptimeSeconds: uptime === null ? null : Math.floor(uptime + (Date.now() - s.clock) / 1000),
+      ...live }
+  }
+
+  async function catalog(withIcons, scope) {
+    const s = await check(true)
+    if (!s.scope || (scope && scope !== s.scope)) throw Error("当前会话已改变，请刷新应用列表")
+    const [tree, packages] = await Promise.all([
+      request("desktop/list"), request("app/list")
+    ])
+    if (!tree.code || !Array.isArray(tree.data)) throw Error("无法读取当前账户的应用列表")
+    if (!packages.code || !packages.data) throw Error("无法确认应用类型，请刷新列表")
+    const list = Object.values({ ...packages.data.online_list, ...packages.data.install_list })
+    const byId = new Map(list.filter(p => p?.id).map(p => [p.id, p]))
+    const entries = readCatalog(tree.data, byId, translate,
+      withIcons ? source => catalogIcon(source, icons, base) : undefined)
+    if (withIcons) {
+      const deadline = Date.now() + 2000
+      while (entries.some(e => e.icon?.pending) && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 80))
+      }
+      for (const entry of entries) entry.icon = entry.icon?.data || null
+    }
+    if (current !== s || identity !== marker()) throw Error("账户已改变，请重新加载")
+    entries.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
+    return [s.account, entries]
+  }
+
+  async function authContext(otp) {
+    const s = await check(true)
+    if (s.scope || (otp && s.state !== "otp")) throw Error("登录状态已改变")
+    return { publicKey, date, username: challenge?.username,
+      system: cookie("Browse"), browser: cookie("ClientOs") }
+  }
+
+  async function submit(body, username, otp) {
+    if (identity !== marker()) throw Error("登录状态已改变")
+    const res = await request(otp ? "otp/checkcode" : "login", "POST", body)
+    reset()
+    if (res.code_num === 16 || res.data?.resetMode) {
+      challenge = { firmware: true }
+      return
+    }
+    if ((!res.code && res.code_num !== 41) || (otp && !res.data)) {
+      throw Error(text(res.code_msg) || text(res.msg) || (otp ? "验证码无效" : "登录失败，请检查账户和密码"))
+    }
+    challenge = { username }
+    const s = await check(true)
+    if (s.state === "login") throw Error("设备未确认登录，请检查凭据或使用设备验证")
+  }
+
+  async function logout(scope) {
+    if ((await check(true)).scope !== scope) throw Error("账户已改变，请重新确认")
+    const result = await request("logout", "PUT")
+    if (!result.code) throw Error("设备未确认退出登录")
+    reset()
+    challenge = null
+  }
+
+  return { catalog, authContext, submit, logout, async snapshot(...args) {
+    try { return await snapshot(...args) }
+    catch (error) { reset(); language = null; throw error }
+  } }
+}

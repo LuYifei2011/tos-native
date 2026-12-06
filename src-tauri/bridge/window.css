@@ -1,0 +1,74 @@
+/* TOS-PATCH(desktop-panels) 兼容加载器会挂载整个桌面；独立应用窗口隐藏桌面图标、Dock 和资源面板。 */
+#app > .page_main, [data-tos-host] .page_main {
+  background: var(--common-bg-color, Canvas) !important;
+}
+.page_main > .resouce-board, .page_main > .resource, .page_main > .v-tour,
+.view_desktop > .container-list,
+.desktop_icons > .adnanced,
+.desktop_icons > .desktop-app, .desktop_icons > .tos-app {
+  display: none !important;
+}
+/* TOS-PATCH(window-frame) 原生窗口接管尺寸、拖动和标题栏；固件的对话框及内容区需要铺满视口。 */
+[data-tos-host], [data-tos-window] > .tos-dialog {
+  position: fixed !important; inset: 0 !important; transform: none !important;
+  width: 100vw !important; height: 100vh !important;
+  min-width: 0 !important; min-height: 0 !important;
+  max-width: none !important; max-height: none !important;
+  margin: 0 !important; border: 0 !important; border-radius: 0 !important;
+  box-sizing: border-box !important;
+}
+[data-tos-window] > .tos-dialog > [class^="tos-dialog-resize"],
+[data-tos-window] > .tos-dialog > .tos-dialog-menu,
+[data-tos-window] > .tos-dialog > .tos-dialog-header-wrapper {
+  display: none !important;
+}
+[data-tos-window] > .tos-dialog > .tos-dialog-wrap {
+  flex: 1 1 0% !important; min-height: 0 !important; height: auto !important;
+}
+
+/* TOS-PATCH(app-header) 这些微前端在固件对话框内另绘标题。文件管理的首行是可操作的标签栏，须保留。 */
+[data-tos-window]:is(.x-dialog-Market, .x-dialog-StorageManager, .x-dialog-USBCopy, .x-dialog-GlobalSearch)
+  micro-app-body > #app > .tos-dialog-header {
+  display: none !important;
+}
+
+/* TOS-PATCH(app-header) 标题隐藏后，应用中心的两栏和存储管理、USB Copy 的内容区仍预留顶部偏移。 */
+[data-tos-window].x-dialog-Market micro-app-body > #app > :is(#Market, .app.flex-right),
+[data-tos-window].x-dialog-StorageManager micro-app-body > #app > .content > .flex-right,
+[data-tos-window].x-dialog-USBCopy micro-app-body > #app > .flex-right {
+  margin-top: 0 !important;
+}
+
+/* TOS-PATCH(app-header) 存储管理和 USB Copy 侧栏各有标题占位，USB Copy 的导航列表还有独立的 top 偏移。 */
+[data-tos-window]:is(.x-dialog-StorageManager, .x-dialog-USBCopy)
+  micro-app-body > #app > .tos-dialog-left > .tos-dialog-wrap-space {
+  display: none !important;
+}
+[data-tos-window].x-dialog-USBCopy micro-app-body > #app > #USBCopy > .tos-dialog-content > div > .tab {
+  top: 0 !important;
+}
+/* TOS-PATCH(desktop-panels) 通知中心是资源面板旁的无标识节点，透明时也会挡住应用右侧的点击和滚动。 */
+.page_main:has([data-tos-window]) > :not(.view_desktop) { display: none !important; }
+
+/* TOS-PATCH(desktop-panels) 固件启动时还会直接在 body 下挂载通知层，早于应用宿主和兼容对话框。 */
+body > .notificationConstructor { display: none !important; }
+
+/* TOS-PATCH(window-frame) 安全顾问直载后失去对话框提供的内容宽度和边距。 */
+[data-tos-host="security"] {
+  display: flex;
+  background: var(--common-bg-color, Canvas);
+}
+[data-tos-host="security"] > .security {
+  flex: 1; padding-inline: 24px; box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* TOS-PATCH(window-frame) 设置页保留固件菜单布局，去掉内层窗口的边框和圆角。 */
+[data-tos-host="settings"] > .tos-dialog {
+  position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box;
+  border: 0 !important; border-radius: 0 !important;
+}
+[data-tos-host="settings"] > .tos-dialog > .tos-dialog-wrap {
+  display: flex; height: 100%; min-height: 0;
+}
