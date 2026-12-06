@@ -5,6 +5,7 @@ function messageBus(account, translate, sample) {
   const topics = ["cpu", "mem", "temp", "net", "disk"]
   let socket, id, subscribed, monitoring, wantMetrics, metrics
   let retry = 0, lastFrame, ping, pending, offset = 0, more = false, received = false
+  let refreshInbox = false
   let rows = new Map()
   const parse = value => typeof value === "string" ? JSON.parse(value) : value
   function stop() {
@@ -20,10 +21,11 @@ function messageBus(account, translate, sample) {
     socket.send(JSON.stringify({ type, data: data ? JSON.stringify(data) : "",
       module, session_id: id || "", time: Date.now(), user: account }))
   }
-  function list(append) {
+  function list(append, live = []) {
     if (!subscribed || pending) return
     const limit = append ? 30 : Math.min(200, Math.max(30, offset))
-    pending = { append, limit, at: Date.now(), live: [] }
+    pending = { append, limit, at: Date.now(), live }
+    refreshInbox = false
     send(1, inbox, { action: "list", limit, offset: append ? offset : 0 })
   }
   function merge(items) {
@@ -46,6 +48,13 @@ function messageBus(account, translate, sample) {
       return
     }
     if (!pending) return
+    // A list requested before a successful write may still contain old records.
+    if (refreshInbox) {
+      const { live } = pending
+      pending = null
+      list(false, live)
+      return
+    }
     if (!pending.append) {
       rows.clear()
       offset = 0
@@ -122,7 +131,7 @@ function messageBus(account, translate, sample) {
         ping = now
       }
       syncTopics()
-      if (page === "messages" && action === "refresh") list(false)
+      if (refreshInbox || (page === "messages" && action === "refresh")) list(false)
       if (action === "more" && more && rows.size < 200) list(true)
     } catch { stop() }
     const items = [...rows.values()]
@@ -132,5 +141,22 @@ function messageBus(account, translate, sample) {
         offline: !socket, paging: !!subscribed, refresh: true, limited: items.length === 200,
         rows: page === "messages" ? items : undefined } }
   }
-  return { read, stop }
+
+  function updateInbox(action, items) {
+    if (action === "clear") {
+      rows.clear()
+      offset = 0
+      more = false
+      received = true
+    } else {
+      for (const { id } of items) {
+        const item = rows.get(id)
+        if (item) rows.set(id, { ...item, unread: false })
+      }
+    }
+    if (pending) pending.live.length = 0
+    refreshInbox = true
+  }
+
+  return { read, stop, updateInbox }
 }

@@ -51,7 +51,7 @@ function fixture() {
         "/v2/otp/checkcode": true
       }[path]
       return { ok: true, headers: new Headers({ Date: "Sat, 05 Dec 2026 03:00:00 GMT" }),
-        json: async () => ({ code: true, is_login: nas.state === true,
+        json: async () => ({ code: path !== nas.rejectedPath, is_login: nas.state === true,
           code_num: nas.state === "otp" ? 41 : 0, data }) }
     }
   }
@@ -78,20 +78,20 @@ test("an OTP challenge cannot grant app access, and logout invalidates the scope
   await assert.rejects(client.catalog(false, scope))
 })
 
-test("read-only notifications page by raw offset, keep live arrivals and isolate accounts", async () => {
+test("notification paging uses raw offsets and isolates accounts", async () => {
   const { nas, client, read } = fixture()
   const { scope } = await read()
   const ws = nas.sockets[0]
   ws.start()
-  const live = { id: 31, sendMobile: 1, detail: "磁盘空间不足", jump: "private" }
+  const live = { id: 31, sendMobile: 1, notified: 1, detail: "磁盘空间不足", jump: "private" }
   ws.deliver(inbox, live)
   ws.deliver(inbox, Array.from({length: 30}, (_, id) => ({ id, sendMobile: id > 0, notified: 1 })))
   const summary = (await read()).inbox
-  assert.equal(summary.unread, 1)
+  assert.equal(summary.count, 30)
   assert.equal(summary.rows, undefined)
   await read("messages", "more")
   assert.deepEqual(ws.sent.at(-1).data, {action:"list", limit:30, offset:30})
-  ws.deliver(inbox, [{ id: 1, sendMobile: 1, notified: 1 }, { id: -1, sendMobile: 1 }])
+  ws.deliver(inbox, [{ id: 1, sendMobile: 1, notified: 1 }, { id: -1, sendMobile: 1, notified: 1 }])
   const list = (await read("messages")).inbox
   assert.equal(list.rows.length, 31)
   assert.equal(list.rows[0].detail, "磁盘空间不足")
@@ -104,6 +104,63 @@ test("read-only notifications page by raw offset, keep live arrivals and isolate
   assert.ok(ws.closed)
   ws.deliver(inbox, live)
   assert.equal((await read()).inbox.count, 0)
+})
+
+test("opening the notification center marks device notifications read", async () => {
+  const { nas, read } = fixture()
+  await read()
+  const ws = nas.sockets[0]
+  ws.start()
+  const history = [{ id: 5, sendMobile: 1, notified: 0 }]
+  ws.deliver(inbox, history)
+  assert.equal((await read()).inbox.unread, 1)
+  const writes = () => nas.requests.filter(([, method]) => method === "PUT")
+  assert.deepEqual(writes(), [])
+
+  nas.rejectedPath = "/msgcenter/read/all"
+  const rejected = (await read("messages")).inbox
+  assert.equal(rejected.unread, 1)
+  assert.ok(rejected.readError)
+  nas.rejectedPath = null
+  const opened = (await read("messages", "refresh")).inbox
+  assert.equal(opened.unread, 0)
+  assert.equal(opened.rows[0].unread, false)
+  assert.deepEqual(writes(), [["/msgcenter/read/all", "PUT"], ["/msgcenter/read/all", "PUT"]])
+
+  ws.deliver(inbox, history) // Earlier refresh completed after the write.
+  assert.equal((await read()).inbox.unread, 0)
+  ws.deliver(inbox, [{ ...history[0], notified: 1 }])
+  assert.equal((await read("messages")).inbox.unread, 0)
+  assert.equal(writes().length, 2)
+})
+
+test("clearing waits for the NAS, discards stale history and checks the account", async () => {
+  const { nas, client, read } = fixture()
+  const { scope } = await read()
+  const ws = nas.sockets[0]
+  ws.start()
+  const history = [{ id: 8, sendMobile: 1, notified: 1 }]
+  ws.deliver(inbox, history)
+  await read("messages", "refresh")
+
+  nas.rejectedPath = "/msgcenter/delete_all"
+  await assert.rejects(client.clearNotifications(scope))
+  assert.equal((await read()).inbox.count, 1)
+  nas.rejectedPath = null
+  await client.clearNotifications(scope)
+  assert.equal((await read("messages")).inbox.count, 0)
+
+  const arrived = { id: 9, sendMobile: 1, notified: 0 }
+  ws.deliver(inbox, arrived)
+  ws.deliver(inbox, history)
+  ws.deliver(inbox, [])
+  const { count, unread } = (await read()).inbox
+  assert.equal(count, 1)
+  assert.equal(unread, 1)
+  nas.account = "bob"
+  await assert.rejects(client.clearNotifications(scope))
+  assert.deepEqual(nas.requests.filter(([, method]) => method === "DELETE"),
+    [["/msgcenter/delete_all", "DELETE"], ["/msgcenter/delete_all", "DELETE"]])
 })
 
 test("metrics stop on leaving overview and a lost connection rebuilds subscriptions", async () => {

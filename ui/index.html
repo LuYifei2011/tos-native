@@ -75,7 +75,17 @@
       <button class="primary" id="resume" hidden>重新连接</button>
       <button id="cancelVerify" hidden>返回登录</button>
     </section>
-    <header hidden id="heading"><h1 id="title"></h1><button id="refresh">刷新</button></header>
+    <header hidden id="heading">
+      <h1 id="title"></h1>
+      <div class="header-actions">
+        <button type="button" class="icon-button" id="refresh" aria-label="刷新" title="刷新">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 9a6.5 6.5 0 1 0-1.4 5.2M16.5 4.5V9H12"/></svg>
+        </button>
+        <button type="button" class="icon-button" id="clearNotifications" aria-label="清空通知" title="清空通知" aria-haspopup="dialog" hidden disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M7 5.5v-2h6v2m2.4 0-.8 11H5.4l-.8-11m4 3v5m2.8-5v5"/></svg>
+        </button>
+      </div>
+    </header>
     <p id="status" role="status" aria-live="polite"></p>
     <section id="library" hidden>
       <div class="toolbar"><input type="search" aria-label="搜索应用" id="search" placeholder="搜索名称或应用 ID"></div>
@@ -102,13 +112,21 @@
       </dl>
     </section>
     <section id="messages" hidden>
-      <div class="toolbar">
-        <label class="compat"><input type="checkbox" id="unread"> 仅显示未读</label>
+      <div class="inbox-summary" id="inboxSummary" hidden>
         <span id="summary"></span>
+        <label class="compat" id="unreadFilter" hidden><input type="checkbox" id="unread"> 仅未读</label>
       </div>
+      <p id="inboxError" class="error" role="status"></p>
       <div id="inbox"></div>
       <button id="more" hidden>加载更早的通知</button>
-      <p class="hint">查看通知不会标为已读。可在 TOS 桌面管理通知。</p>
+      <dialog id="clearDialog" aria-labelledby="clearTitle" aria-describedby="clearDescription">
+        <h2 id="clearTitle">清空通知？</h2>
+        <p id="clearDescription">将删除当前账户在此设备上的所有通知。</p>
+        <form id="clearForm" method="dialog">
+          <button value="cancel" autofocus>取消</button>
+          <button class="error" value="clear">清空通知</button>
+        </form>
+      </dialog>
     </section>
   </main>
 </body>

@@ -33,7 +33,7 @@ function deviceClient(base) {
       headers["Content-Type"] = "application/json"
       headers["X-Security-Code"] = btoa(body.date)
     }
-    const response = await fetch("/v2/" + path, {
+    const response = await fetch(path, {
       method, headers, credentials: "same-origin", redirect: "error", cache: "no-store",
       signal: AbortSignal.timeout(8000),
       body: body && JSON.stringify({ enc: body.enc })
@@ -42,7 +42,7 @@ function deviceClient(base) {
     date = response.headers.get("Date") || date
     publicKey = response.headers.get("X-Rsa-Token") || publicKey
     const result = await response.json()
-    if (current?.scope && result.is_login === false && !["lang/tos", "login/state"].includes(path)) reset()
+    if (current?.scope && result.is_login === false && !["/v2/lang/tos", "/v2/login/state"].includes(path)) reset()
     return result
   }
 
@@ -60,10 +60,10 @@ function deviceClient(base) {
     if (!force && current && identity === marker() &&
         Date.now() - checked < (current.scope ? 30000 : 4000)) return current
     if (!language || !cookie("X-Csrf-Token")) {
-      const lang = await request("lang/tos")
+      const lang = await request("/v2/lang/tos")
       language = lang.data?.lng || {}
     }
-    const state = await request("login/state")
+    const state = await request("/v2/login/state")
     if (state.code_num === 41 && !state.data) {
       reset()
       current = { state: challenge?.cancel ? "login" : challenge?.username ? "otp" : "verify" }
@@ -71,7 +71,7 @@ function deviceClient(base) {
       reset()
       current = { state: challenge?.firmware ? "verify" : "login" }
     } else {
-      const init = await request("desktop/init")
+      const init = await request("/v2/desktop/init")
       const account = text(init.data?.tosuser)
       if (!init.code || init.is_login === false || !account) throw Error("设备未返回当前账户")
       challenge = null
@@ -89,6 +89,23 @@ function deviceClient(base) {
     return current
   }
 
+  async function updateNotifications(session, action, items) {
+    const clear = action === "clear"
+    const result = clear ? await request("/msgcenter/delete_all", "DELETE") :
+      await request("/msgcenter/read/all", "PUT")
+    if (current !== session || identity !== marker()) throw Error("当前会话已改变")
+    if (!result.code) throw Error(text(result.code_msg) || text(result.msg) || "设备未确认操作")
+    session.bus.updateInbox(action, items)
+  }
+
+  async function clearNotifications(scope) {
+    const session = await check(true)
+    if (!session.scope || session.scope !== scope) throw Error("当前会话已改变，请重新打开通知中心")
+    await updateNotifications(session, "clear")
+    session.readError = ""
+    session.readRetry = 0
+  }
+
   async function snapshot(page, action) {
     if (page === "stop") {
       reset()
@@ -98,11 +115,23 @@ function deviceClient(base) {
     if (action === "cancel") challenge = { cancel: true }
     const s = await check(action === "refresh" || action === "cancel")
     if (!s.scope) return { state: s.state }
-    const live = s.bus.read(date, page, action)
+    let live = s.bus.read(date, page, action)
+    if (page === "messages" && live.inbox.unread &&
+        (action === "refresh" || Date.now() >= (s.readRetry || 0))) {
+      try {
+        await updateNotifications(s, "read", live.inbox.rows.filter(item => item.unread))
+        s.readError = ""
+        live = s.bus.read(date, page)
+      } catch (error) {
+        s.readError = "标记已读失败。" + error.message
+        s.readRetry = Date.now() + 8000
+      }
+    }
+    if (page === "messages" && live.inbox.unread) live.inbox.readError = s.readError
     if (!s.at || (page === "overview" && (action === "refresh" || Date.now() - s.at > 60000))) {
       s.at = Date.now()
       // Some accounts cannot read system information. App access is independent.
-      const board = await request("system/board/system").catch(() => null)
+      const board = await request("/v2/system/board/system").catch(() => null)
       if (board?.code && Array.isArray(board.data)) {
         s.info = Object.fromEntries(board.data.map(item => [item.label?.[1], item.value]))
         s.clock = Date.now()
@@ -121,7 +150,7 @@ function deviceClient(base) {
     const s = await check(true)
     if (!s.scope || (scope && scope !== s.scope)) throw Error("当前会话已改变，请刷新应用列表")
     const [tree, packages] = await Promise.all([
-      request("desktop/list"), request("app/list")
+      request("/v2/desktop/list"), request("/v2/app/list")
     ])
     if (!tree.code || !Array.isArray(tree.data)) throw Error("无法读取当前账户的应用列表")
     if (!packages.code || !packages.data) throw Error("无法确认应用类型，请刷新列表")
@@ -150,7 +179,7 @@ function deviceClient(base) {
 
   async function submit(body, username, otp) {
     if (identity !== marker()) throw Error("登录状态已改变")
-    const res = await request(otp ? "otp/checkcode" : "login", "POST", body)
+    const res = await request(otp ? "/v2/otp/checkcode" : "/v2/login", "POST", body)
     reset()
     if (res.code_num === 16 || res.data?.resetMode) {
       challenge = { firmware: true }
@@ -166,13 +195,13 @@ function deviceClient(base) {
 
   async function logout(scope) {
     if ((await check(true)).scope !== scope) throw Error("账户已改变，请重新确认")
-    const result = await request("logout", "PUT")
+    const result = await request("/v2/logout", "PUT")
     if (!result.code) throw Error("设备未确认退出登录")
     reset()
     challenge = null
   }
 
-  return { catalog, authContext, submit, logout, async snapshot(...args) {
+  return { catalog, authContext, submit, logout, clearNotifications, async snapshot(...args) {
     try { return await snapshot(...args) }
     catch (error) { reset(); language = null; throw error }
   } }

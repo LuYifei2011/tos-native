@@ -3,6 +3,7 @@ fn main() {
         "connect",
         "catalog",
         "device_snapshot",
+        "clear_notifications",
         "sign_in",
         "sign_out",
         "launch",

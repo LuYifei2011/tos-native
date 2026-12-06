@@ -765,6 +765,7 @@ fn main() {
             connect,
             catalog,
             device_snapshot,
+            session::clear_notifications,
             session::sign_in,
             session::sign_out,
             launch

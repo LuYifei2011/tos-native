@@ -91,6 +91,7 @@ function put(id, value) {
 }
 
 function clearAccount() {
+  el("clearDialog").close()
   session = null
   entries = []
   catalogReady = false
@@ -113,6 +114,7 @@ function showPage() {
   el("waiting").hidden = !address || !!session
   el("logout").hidden = !session
   el("pages").hidden = el("heading").hidden = !session
+  el("clearNotifications").hidden = page !== "messages"
   for (const [name, id] of Object.entries(screens)) el(id).hidden = !session || name !== page
   for (const b of el("pages").children) {
     if (b.dataset.page === page) b.setAttribute("aria-current", "page")
@@ -148,6 +150,8 @@ function showInbox(inbox) {
   put("badge", inbox?.unread)
   el("badge").title = "已加载的未读通知"
   if (page !== "messages") return
+  el("clearNotifications").disabled = !!session?.clearing || !(inbox?.count || inbox?.more)
+  put("inboxError", inbox?.readError)
   const only = el("unread").checked
   const signature = JSON.stringify([inbox, only])
   if (lastInbox === signature) return
@@ -156,9 +160,15 @@ function showInbox(inbox) {
   el("more").disabled = !!inbox?.loading
   const list = el("inbox")
   list.replaceChildren()
-  put("summary", inbox?.rows ? `已载入 ${inbox.count} 条 · 未读 ${inbox.unread}` +
-    (inbox.offline ? " · 正在重连" : inbox.limited ? " · 已达上限" : inbox.loading ? " · 更新中" : "") : "")
-  if (!inbox?.rows || inbox.pending) {
+  const loaded = inbox?.rows && !inbox.pending
+  let count = ""
+  if (loaded && only && inbox.unread) count = `${inbox.unread} 条未读`
+  if (loaded && !only && inbox.count) count = inbox.more ? `已加载 ${inbox.count} 条` : `${inbox.count} 条通知`
+  const activity = loaded ? (inbox.offline ? "正在重连" : inbox.loading ? "更新中" : inbox.limited ? "已达显示上限" : "") : ""
+  el("unreadFilter").hidden = !only && !inbox?.unread
+  el("inboxSummary").hidden = !count && !activity && el("unreadFilter").hidden
+  put("summary", [count, activity].filter(Boolean).join(" · "))
+  if (!loaded) {
     put("inbox", inbox?.pending ? "正在等待通知列表，可尝试刷新。" : "暂未取得通知列表。可打开 TOS 桌面查看。")
     return
   }
@@ -167,6 +177,7 @@ function showInbox(inbox) {
     if (only && !row.unread) continue
     const item = document.createElement("article")
     const meta = document.createElement("div")
+    meta.className = "inbox-meta"
     const source = document.createElement("strong")
     const time = document.createElement("time")
     const body = document.createElement("p")
@@ -180,6 +191,7 @@ function showInbox(inbox) {
       const dot = document.createElement("span")
       dot.className = "unreadDot"
       dot.title = "未读"
+      dot.setAttribute("role", "img")
       dot.setAttribute("aria-label", "未读")
       meta.append(dot)
     }
@@ -187,7 +199,7 @@ function showInbox(inbox) {
     item.append(meta, body)
     list.append(item)
   }
-  if (!list.children.length) put("inbox", only ? "已载入的通知中没有未读项。" : "暂无通知。")
+  if (!list.children.length) put("inbox", only ? "暂无未读通知。" : "暂无通知。")
 }
 
 const number = v => Number(v.toFixed(1)).toString()
@@ -261,7 +273,7 @@ async function poll(action = "") {
   if (!address || authBusy) return
   const run = ++generation
   const target = address
-  const active = page === "overview" && document.hidden ? "apps" : page
+  const active = document.hidden ? "apps" : page
   try {
     const data = await invoke("device_snapshot", { address: target, page: active, action })
     if (run !== generation) return
@@ -323,6 +335,26 @@ el("search").oninput = () => { if (catalogReady) render() }
 el("unread").onchange = () => showInbox(session?.inbox)
 el("refresh").onclick = () => { status(""); poll("refresh") }
 el("more").onclick = () => poll("more")
+el("clearNotifications").onclick = () => el("clearDialog").showModal()
+el("clearForm").onsubmit = async event => {
+  const current = session
+  if (event.submitter?.value !== "clear" || !current || current.clearing) return
+  current.clearing = true
+  showInbox(current.inbox)
+  status("正在清空通知…")
+  try {
+    await invoke("clear_notifications", { address, scope: current.scope })
+    if (session === current && page === "messages") status("")
+  } catch (error) {
+    if (session === current && page === "messages") status("清空通知失败。" + String(error), true)
+  } finally {
+    current.clearing = false
+    if (session === current) {
+      await poll()
+      if (session === current) showInbox(current.inbox)
+    }
+  }
+}
 async function authenticate(command, args) {
   if (authBusy) return
   authBusy = true

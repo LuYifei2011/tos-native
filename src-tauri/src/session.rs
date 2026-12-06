@@ -251,3 +251,17 @@ pub async fn sign_out(window: WebviewWindow, address: String, scope: String) -> 
         .await?;
     Ok(())
 }
+
+#[tauri::command]
+pub async fn clear_notifications(
+    window: WebviewWindow,
+    address: String,
+    scope: String,
+) -> Result<(), String> {
+    check_launcher(&window)?;
+    Client::open(&window, &desktop_url(&address)?)
+        .await?
+        .call("clearNotifications", json!([scope]))
+        .await?;
+    Ok(())
+}
