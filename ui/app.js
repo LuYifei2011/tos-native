@@ -370,7 +370,7 @@ for (const button of el("pages").children) button.onclick = () => {
   showPage()
   if (page === "overview") showOverview({})
   if (page === "messages") showInbox(session?.inbox)
-  window.scrollTo(0, 0)
+  el("content").scrollTo(0, 0)
   poll()
 }
 el("search").oninput = () => { if (catalogReady) render() }
