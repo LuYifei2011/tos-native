@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=Info.plist");
     let manifest = tauri_build::AppManifest::new().commands(&[
         "connect",
         "catalog",
