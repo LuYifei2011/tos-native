@@ -1,5 +1,5 @@
 // Runs only in the launcher-owned, same-origin API context. No desktop or Vue runtime.
-function deviceClient(base) {
+function deviceClient(base, detectOnline = false) {
   const text = (v, limit = 180) => typeof v === "string" && v !== "---" ? v.slice(0, limit) : ""
   const num = v => {
     if (typeof v === "string" && v.trim()) v = Number(v.replace(/%$/, ""))
@@ -38,7 +38,7 @@ function deviceClient(base) {
   const icons = new Map()
   const volumeTones = { "#88BF14": "success", "#0992F6": "active", "#EA0001": "error" }
 
-  async function request(path, method = "GET", body) {
+  async function fetchApi(path, method = "GET", body) {
     const headers = { "X-Csrf-Token": cookie("X-Csrf-Token") }
     if (body) {
       headers["Content-Type"] = "application/json"
@@ -50,6 +50,11 @@ function deviceClient(base) {
       body: body && JSON.stringify({ enc: body.enc })
     })
     if (!response.ok) throw Error("设备请求失败（HTTP " + response.status + "）")
+    return response
+  }
+
+  async function request(path, method, body) {
+    const response = await fetchApi(path, method, body)
     date = response.headers.get("Date") || date
     publicKey = response.headers.get("X-Rsa-Token") || publicKey
     const result = await response.json()
@@ -60,6 +65,33 @@ function deviceClient(base) {
   function translate(key) {
     if (!Array.isArray(key)) return text(key)
     return text(language?.[key[0]]?.[key[1]]) || text(key.at(-1))
+  }
+
+  async function readOnlineId(online) {
+    // This optional background check must not change a newer login session.
+    const response = await fetchApi("/v2/srv/online2/status")
+    const result = await response.json()
+    if (!result?.code || result.is_login === false) return
+    const data = result.data
+    // TOS 7 separates enabled (code) from connected (connect_status).
+    // Earlier firmware reports individual components.
+    const codes = Array.isArray(data?.components) && data.code == null
+      ? data.components.map(item => item?.code) : [data?.code]
+    if (!codes.length) return
+    if (codes.every(code => code === 0)) {
+      online.id = ""
+      online.connected = false
+      return
+    }
+    if (!codes.every(code => Number.isInteger(code) && code >= 1)) return
+    const id = typeof data.tnasid === "string" ? data.tnasid.trim() : ""
+    if (id.length >= 6 && id.length <= 32 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(id)) {
+      online.id = id.toLowerCase()
+      online.publicKey = response.headers.get("X-Rsa-Token") || publicKey
+      if (Number.isInteger(data.connect_status) && Number.isInteger(data.code)) {
+        online.connected = data.code === 2 && data.connect_status === 2
+      }
+    }
   }
 
   async function readVolumes(session, refresh) {
@@ -162,6 +194,12 @@ function deviceClient(base) {
       s.bus.stop()
       return { state: "mismatch", account: s.account, scope: s.scope }
     }
+    if (detectOnline && (!s.online || action === "refresh" || Date.now() - s.online.at >= 300000)) {
+      // A late reply updates only this check. A fresh check or account switch
+      // replaces it, and a failed check leaves the saved binding alone.
+      s.online = { at: Date.now() }
+      readOnlineId(s.online).catch(() => {})
+    }
     let live = s.bus.read(date, page, action)
     if (page === "messages" && live.inbox.unread &&
         (action === "refresh" || Date.now() >= (s.readRetry || 0))) {
@@ -189,6 +227,7 @@ function deviceClient(base) {
     if (current !== s || identity !== marker()) return { state: "waiting" }
     const uptime = num(s.info.startTime)
     return { state: s.state, scope: s.scope, account: s.account, role: s.role,
+      onlineId: s.online?.id, onlineConnected: s.online?.connected, devicePublicKey: s.online?.publicKey,
       name: text(s.info.Device_Name_title) || s.name, model: text(s.info.model),
       version: text(s.info.TOSversion).split("-")[0],
       uptimeSeconds: uptime === null ? null : Math.floor(uptime + (Date.now() - s.clock) / 1000),

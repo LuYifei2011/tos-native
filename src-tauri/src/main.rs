@@ -3,7 +3,9 @@
 mod connection;
 #[cfg(target_os = "macos")]
 mod macos_menu;
+mod remote;
 mod session;
+mod tpt;
 use connection::{Connection, Profile};
 use serde::{Deserialize, Serialize};
 use session::Client;
@@ -50,6 +52,8 @@ struct Entry {
     width: Option<f64>,
     height: Option<f64>,
     icon: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    unavailable: Option<String>,
 }
 
 fn check_launcher(window: &WebviewWindow) -> Result<(), String> {
@@ -486,7 +490,7 @@ async fn connect(
 ) -> Result<(), String> {
     check_launcher(&window)?;
     let connection = Connection::try_from(profile)?;
-    let _guard = connection.enter().await?;
+    let _guard = connection.enter(&window).await?;
     let label = connection.label("nas");
     if reload == Some(true) {
         if let Some(desktop) = window.app_handle().get_webview_window(&label) {
@@ -521,12 +525,22 @@ async fn device_snapshot(
         return Client::stop(&window, &connection).await;
     }
     let client = Client::open(&window, &connection).await?;
-    client
+    let mut data = client
         .call(
             "snapshot",
             serde_json::json!([page, action, connection.account]),
         )
-        .await
+        .await?;
+    if let Some(public_key) = data
+        .as_object_mut()
+        .and_then(|d| d.remove("devicePublicKey"))
+    {
+        if let Some(raw) = public_key.as_str().filter(|s| !s.is_empty()) {
+            let key = connection.check_key(raw)?;
+            data["deviceKey"] = key.into();
+        }
+    }
+    Ok(data)
 }
 
 #[tauri::command]
@@ -537,11 +551,14 @@ async fn catalog(
 ) -> Result<Vec<Entry>, String> {
     check_launcher(&window)?;
     let connection = Connection::try_from(profile)?;
-    Ok(Client::open(&window, &connection)
+    let (_, mut entries) = Client::open(&window, &connection)
         .await?
         .catalog(true, Some(&scope), connection.account.as_deref())
-        .await?
-        .1)
+        .await?;
+    for entry in &mut entries {
+        entry.unavailable = connection.unavailable(entry);
+    }
+    Ok(entries)
 }
 
 #[tauri::command]
@@ -647,6 +664,9 @@ async fn launch_id(
         .ok_or("当前账户的应用列表中没有此应用")?;
     if !entry.enabled {
         return Err("应用已停用，请先在 TOS 中启用".into());
+    }
+    if let Some(reason) = connection.unavailable(&entry) {
+        return Err(reason);
     }
     let mut profile = connection.store;
     if let LaunchPage::Document(path) = &page {
@@ -832,6 +852,8 @@ fn main() {
             session::clear_notifications,
             session::sign_in,
             session::sign_out,
+            connection::probe_local,
+            connection::resolve_connection,
             connection::forget_connection,
             launch
         ])

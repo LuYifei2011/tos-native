@@ -3,10 +3,26 @@ const storageKey = "tos-profiles"
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("")
 const newAccount = (account = "") => ({ id: newId(), account })
 
-function normalizedAddress(raw) {
-  const value = raw.trim()
+export function localHost(hostname) {
+  const host = hostname.replace(/\.$/, "")
+  if (host.startsWith("[")) return host === "[::1]" || /^\[(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/.test(host)
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    return /^(?:10|127|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./.test(host)
+  }
+  return !host.includes(".") || /\.(?:local|localhost|lan|internal|home\.arpa)$/.test(host)
+}
+
+function normalizedAddress(raw, legacy = false) {
+  let value = raw.trim()
+  if (/^[\da-f]*:[\da-f]*:[\da-f:.]*$/i.test(value)) value = "[" + value + "]"
   let url
-  try { url = new URL(value.includes("://") ? value : "http://" + value) }
+  try {
+    if (value.includes("://")) url = new URL(value)
+    else {
+      url = new URL("http://" + value)
+      if (!legacy && !localHost(url.hostname)) url = new URL("https://" + value)
+    }
+  }
   catch { throw Error("请输入有效的 HTTP 或 HTTPS 设备地址") }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
       ["tauri.localhost", "ipc.localhost", "asset.localhost"].includes(url.hostname.replace(/\.$/, ""))) {
@@ -17,6 +33,79 @@ function normalizedAddress(raw) {
   if (url.pathname === "/") url.pathname = "/tos/"
   if (!url.pathname.endsWith("/")) url.pathname += "/"
   return url.href
+}
+
+function linkedId(value) {
+  const link = value.replace(/^https?:\/\//i, "").split(/[?#]/)[0]
+  const gateway = link.match(/^(?:(?:v[123]\.)?tnas\.(?:online|link)|online2\.tnas2\.link)\/(.*)$/i)
+  if (gateway) return gateway[1].replace(/(?:\/tos)?\/?$/i, "")
+  const relay = link.match(/^([a-z\d-]{6,32})\.(?:[a-z\d-]+\.)?tnas2?\.link(?:\/tos)?\/?$/i)
+  return relay?.[1]
+}
+
+const modeHints = {
+  address: "公网 IP 和 DDNS 默认使用 HTTPS。登录后若检测到 TNAS ID，局域网不可用时可自动切换远程线路。",
+  auto: "优先使用 TNAS PC 的 TPT 隧道，否则使用 TRT。",
+  tpt: "请先在本机的 TNAS PC 中与这台设备建立 TPT 直连。",
+  trt: "请在设备上启用 TNAS.online 远程访问。"
+}
+
+function connectionFields(container, inputId) {
+  container.prepend(el("connectionFields").content.cloneNode(true))
+  const form = container.closest("form")
+  const { kind, endpoint, mode } = form.elements
+  const hint = form.querySelector(".connection-fields p")
+  endpoint.id = inputId
+  hint.id = inputId + "Hint"
+  endpoint.setAttribute("aria-describedby", hint.id)
+  mode.setAttribute("aria-describedby", hint.id)
+  let alternate = ""
+
+  function render() {
+    const remote = kind.value === "id"
+    endpoint.setAttribute("aria-label", remote ? "TNAS ID" : "NAS 地址")
+    endpoint.placeholder = remote ? "TNAS ID 或 TNAS.online 链接" : "http://tnas.local:8181"
+    endpoint.autocomplete = remote ? "off" : "url"
+    endpoint.inputMode = remote ? "text" : "url"
+    mode.parentElement.hidden = !remote
+    hint.textContent = modeHints[remote ? mode.value : "address"]
+  }
+
+  function fill(device) {
+    kind.value = device?.mode ? "id" : "address"
+    mode.value = device?.mode || "auto"
+    endpoint.value = device?.address || ""
+    alternate = linkedId(endpoint.value) || ""
+    render()
+  }
+
+  function read() {
+    const value = endpoint.value.trim()
+    if (kind.value === "address") return { address: normalizedAddress(value) }
+    const id = linkedId(value) ?? value
+    if (id.length < 6 || id.length > 32 || !/^[a-z\d]+(?:-[a-z\d]+)*$/i.test(id)) {
+      throw Error("TNAS ID 须为 6–32 个字母或数字，中间可用单个短横线分隔")
+    }
+    return { address: id.toLowerCase(), mode: mode.value }
+  }
+
+  for (const option of kind) option.oninput = () => {
+    const previous = endpoint.value
+    endpoint.value = alternate
+    alternate = previous
+    render()
+  }
+  endpoint.oninput = () => {
+    if (kind.value === "address" && linkedId(endpoint.value.trim()) !== undefined) {
+      kind.value = "id"
+      alternate = ""
+      render()
+    }
+  }
+  mode.oninput = render
+  form.onreset = () => fill()
+  fill()
+  return { fill, read }
 }
 
 function loadProfiles() {
@@ -30,7 +119,7 @@ function loadProfiles() {
   const oldAddress = localStorage.getItem("nas")
   if (oldAddress) {
     let address
-    try { address = normalizedAddress(oldAddress) }
+    try { address = normalizedAddress(oldAddress, true) }
     catch { return { devices: [], active: null } }
     const migrated = {
       devices: [{ id: newId(), address, name: "", accounts: [{ id: "legacy", account: "" }] }],
@@ -43,12 +132,19 @@ function loadProfiles() {
   return { devices: [], active: null }
 }
 
-const connectionFor = (device, account) => ({ ...account, address: device.address, name: device.name })
-const deviceTitle = device => device.name || device.reportedName || new URL(device.address).host
+function connectionFor(device, account) {
+  const { address, mode, name, onlineId, deviceKey, localOnly = false } = device
+  return { ...account, address, mode, name, onlineId, deviceKey, localOnly }
+}
+const deviceTitle = device => device.name || device.reportedName || (device.mode ? device.address : new URL(device.address).host)
+const deviceDetail = device => device.mode ?
+  "TNAS ID · " + device.address + " · " + (device.mode === "auto" ? "自动选择" : device.mode.toUpperCase()) : device.address
 const accountTitle = account => account.account || "待登录账户"
 
 export function profileManager({ onSelect, onForget }) {
   const dialog = el("profileDialog")
+  const setup = connectionFields(el("connect"), "address")
+  const editor = connectionFields(el("deviceFields"), "deviceAddress")
   let data = loadProfiles()
   let editing = null
   let removal = null
@@ -78,27 +174,46 @@ export function profileManager({ onSelect, onForget }) {
     return !!lookup(id)?.accounts.some(account => account.id !== id && account.account === username)
   }
 
-  function recordIdentity(id, username, name) {
+  function recordIdentity(id, username, name, onlineId, deviceKey, onlineConnected) {
     const device = lookup(id)
     if (!device) return
     const account = device.accounts.find(item => item.id === id)
     const reportedName = name?.trim()
     const learnedAccount = !account.account && username
-    if (!learnedAccount && (!reportedName || reportedName === device.reportedName)) return
+    const identity = {}
+    if (reportedName && reportedName !== device.reportedName) identity.reportedName = reportedName
+    if (typeof onlineId === "string" && onlineId !== device.onlineId) {
+      identity.onlineId = onlineId
+      identity.deviceKey = deviceKey
+      identity.onlineConnected = onlineConnected
+    } else if (onlineConnected !== undefined && onlineConnected !== device.onlineConnected) {
+      identity.onlineConnected = onlineConnected
+    }
+    if (typeof deviceKey === "string" && deviceKey !== device.deviceKey) identity.deviceKey = deviceKey
+    if (!learnedAccount && !Object.keys(identity).length) return
     save(next => {
       const updated = next.devices.find(item => item.id === device.id)
       if (learnedAccount) updated.accounts.find(item => item.id === id).account = username
-      if (reportedName) updated.reportedName = reportedName
+      Object.assign(updated, identity)
     })
     if (dialog.open && !el("profileListView").hidden) renderList()
+    if (dialog.open && !el("deviceEditor").hidden && editing === device.id) {
+      if (learnedAccount) renderAccounts(lookup(id))
+      updateEditor()
+    }
   }
 
-  function addDevice(raw, name = "") {
-    const address = normalizedAddress(raw)
-    if (data.devices.some(device => device.address === address)) throw Error("此设备地址已添加，请从设备列表选择")
+  function ensureUnique(target, currentDevice) {
+    if (data.devices.some(device => device.id !== currentDevice && device.address === target.address)) {
+      throw Error(target.mode ? "此 TNAS ID 已添加，请编辑现有设备以更换线路" : "此设备地址已添加，请从设备列表选择")
+    }
+  }
+
+  function addDevice(target = setup.read(), name = "") {
+    ensureUnique(target)
     const account = newAccount()
     save(next => {
-      next.devices.push({ id: newId(), address, name, accounts: [account] })
+      next.devices.push({ id: newId(), ...target, name, accounts: [account] })
       next.active = account.id
     })
   }
@@ -145,7 +260,7 @@ export function profileManager({ onSelect, onForget }) {
   function deviceLabel(device) {
     const title = deviceTitle(device)
     if (!data.devices.some(other => other.id !== device.id && deviceTitle(other) === title)) return title
-    return device.name || device.reportedName ? title + " · " + device.address : device.address
+    return device.name || device.reportedName ? title + " · " + deviceDetail(device) : deviceDetail(device)
   }
 
   function renderPicker() {
@@ -164,11 +279,11 @@ export function profileManager({ onSelect, onForget }) {
       const title = deviceLabel(device)
       const heading = document.createElement("h3")
       heading.textContent = title
-      heading.title = device.address
+      heading.title = deviceDetail(device)
       group.append(heading)
       for (const account of device.accounts) {
         const label = accountTitle(account)
-        const searchable = [title, device.reportedName, device.address, label].join(" ").toLocaleLowerCase()
+        const searchable = [title, device.reportedName, heading.title, device.onlineId, label].join(" ").toLocaleLowerCase()
         if (!tokens.every(token => searchable.includes(token))) continue
         const row = button(label, () => selectAccount(account.id), "account-option")
         row.dataset.profile = account.id
@@ -224,11 +339,12 @@ export function profileManager({ onSelect, onForget }) {
     for (const device of data.devices) {
       const row = button("", () => editDevice(device), "manage-device")
       const name = document.createElement("strong")
-      name.textContent = device.name || device.reportedName || device.address
+      const address = deviceDetail(device)
+      name.textContent = device.name || device.reportedName || address
       row.append(name)
-      if (name.textContent !== device.address) {
+      if (name.textContent !== address) {
         const detail = document.createElement("small")
-        detail.textContent = device.address
+        detail.textContent = address
         row.append(detail)
       }
       list.append(row)
@@ -251,13 +367,7 @@ export function profileManager({ onSelect, onForget }) {
     first.focus()
   }
 
-  function editDevice(device) {
-    editing = device?.id
-    view("deviceEditor", device ? "编辑设备" : "添加设备")
-    el("deviceAlias").value = device?.name || ""
-    el("deviceAlias").placeholder = device?.reportedName || "登录后自动获取设备名称"
-    el("deviceAddress").value = device?.address || ""
-    el("addressChange").hidden = true
+  function renderAccounts(device) {
     el("managedAccounts").hidden = !device
     const accounts = el("accountList")
     accounts.replaceChildren()
@@ -273,46 +383,84 @@ export function profileManager({ onSelect, onForget }) {
       }
       el("addAccount").onclick = () => addAccount(device)
     }
-    el("removeDevice").hidden = !device
-    el("saveDevice").textContent = device ? "保存" : "添加设备"
-    el(device ? "deviceAlias" : "deviceAddress").focus()
   }
 
-  el("deviceAddress").oninput = () => {
+  function editDevice(device) {
+    editing = device?.id
+    view("deviceEditor", device ? "编辑设备" : "添加设备")
+    el("deviceAlias").value = device?.name || ""
+    editor.fill(device)
+    el("autoSwitch").checked = !device?.localOnly
+    renderAccounts(device)
+    el("removeDevice").hidden = !device
+    updateEditor()
+    el("deviceFields").scrollTop = 0
+    el("deviceAddress").focus()
+  }
+
+  function updateEditor() {
     const device = data.devices.find(item => item.id === editing)
-    let changed = false
-    try { changed = !!device && normalizedAddress(el("deviceAddress").value) !== device.address }
+    let target
+    try { if (device) target = editor.read() }
     catch { /* The form reports invalid addresses on submit. */ }
+    const changed = target && target.address !== device.address
+    el("deviceAlias").placeholder = (!changed && device?.reportedName) || "登录后自动获取设备名称"
     el("addressChange").hidden = !changed
-    el("saveDevice").textContent = changed ? "更新地址" : device ? "保存" : "添加设备"
+    el("saveDevice").textContent = changed ? "更新连接" : device ? "保存" : "添加设备"
+
+    const local = target && !changed && !target.mode && localHost(new URL(target.address).hostname)
+    el("autoSwitch").parentElement.hidden = !(local && device.onlineId && device.deviceKey)
+    if (local) {
+      const hint = el("deviceAddressHint")
+      if (device.onlineId) {
+        const status = device.onlineConnected == null ? "连接状态未知" :
+          device.onlineConnected ? "上次检测已连接" : "上次检测未连接"
+        hint.textContent = ["TNAS ID", device.onlineId, status, device.deviceKey ? "" : "待确认设备身份"]
+          .filter(Boolean).join(" · ")
+      } else {
+        hint.textContent = device.onlineId === "" ? "上次检测时 TNAS.online 远程访问已关闭。" : "尚未获取设备的 TNAS.online 状态。"
+      }
+    } else if (el("deviceEditor").elements.kind.value === "address") {
+      el("deviceAddressHint").textContent = modeHints.address
+    }
+  }
+
+  el("deviceEditor").oninput = () => {
+    showError("")
+    updateEditor()
   }
 
   el("deviceEditor").onsubmit = event => {
     event.preventDefault()
     keepFocus(() => {
       const name = el("deviceAlias").value.trim()
-      const address = normalizedAddress(el("deviceAddress").value)
+      const target = editor.read()
       const device = data.devices.find(item => item.id === editing)
       if (!device) {
-        addDevice(address, name)
+        addDevice(target, name)
         dialog.close()
         return
       }
-      if (data.devices.some(item => item.id !== editing && item.address === address)) {
-        throw Error("此设备地址已添加")
-      }
-      const changed = address !== device.address
+      ensureUnique(target, editing)
+      const changed = target.address !== device.address
       save(next => {
         const updated = next.devices.find(item => item.id === editing)
         updated.name = name
-        updated.address = address
+        updated.address = target.address
+        updated.mode = target.mode
         if (changed) {
           delete updated.reportedName
+          delete updated.onlineId
+          delete updated.onlineConnected
+          delete updated.deviceKey
+          delete updated.localOnly
           updated.accounts = updated.accounts.map(account => {
             const replacement = newAccount(account.account)
             if (next.active === account.id) next.active = replacement.id
             return replacement
           })
+        } else if (!el("autoSwitch").parentElement.hidden) {
+          updated.localOnly = !el("autoSwitch").checked
         }
       })
       showList()

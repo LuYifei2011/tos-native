@@ -11,19 +11,19 @@ use rsa::{
 use serde_json::{json, Value};
 use tokio::sync::OwnedMutexGuard;
 
-const ENDPOINT: &str = "/v2/Initialise/IsInitialise";
+pub const ENDPOINT: &str = "/v2/Initialise/IsInitialise";
 const MESSAGES: &str = include_str!("../bridge/messages.js");
 // Serialize auth, snapshots and launch checks for one account. The invisible JSON
 // document gives fetch and WebSocket the exact cookie store used by the apps.
 pub struct Client {
     view: WebviewWindow,
-    _guard: OwnedMutexGuard<bool>,
+    _guard: OwnedMutexGuard<connection::State>,
 }
 
 impl Client {
     pub async fn open(parent: &WebviewWindow, connection: &Connection) -> Result<Self, String> {
         let label = connection.label("api");
-        let guard = connection.enter().await?;
+        let guard = connection.enter(parent).await?;
         let base = &connection.base;
         let endpoint = base.join(ENDPOINT).map_err(|e| e.to_string())?;
         let view = if let Some(view) = parent.app_handle().get_webview_window(&label) {
@@ -32,10 +32,11 @@ impl Client {
             let script = format!(
                 "(() => {{ if (window !== top || location.href !== {}) return;
                 {CATALOG}\n{MESSAGES}\n{DEVICE}
-                window.tosClient = deviceClient({});
+                window.tosClient = deviceClient({}, {});
                 }})()",
                 json!(endpoint.as_str()),
-                json!(base.as_str())
+                json!(base.as_str()),
+                connection.tnas_id.is_none()
             );
             create_remote(
                 parent,
@@ -59,7 +60,7 @@ impl Client {
     }
 
     pub async fn stop(parent: &WebviewWindow, connection: &Connection) -> Result<Value, String> {
-        let guard = connection.enter().await?;
+        let guard = connection.enter(parent).await?;
         let Some(view) = parent
             .app_handle()
             .get_webview_window(&connection.label("api"))
@@ -239,6 +240,7 @@ pub async fn sign_in(
     let connection = Connection::try_from(profile)?;
     let client = Client::open(&window, &connection).await?;
     let context = client.call("authContext", json!([otp])).await?;
+    connection.check_key(context["publicKey"].as_str().unwrap_or_default())?;
     let user = if otp {
         context["username"].as_str().ok_or("请重新登录")?
     } else {

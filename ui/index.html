@@ -50,6 +50,7 @@
       </svg>
     </div>
     <div id="connection" hidden>
+      <small id="route" hidden></small>
       <button id="desktop">打开 TOS 桌面 ↗</button>
       <button id="logout" class="rail-icon" aria-label="退出当前账户" title="退出当前账户" hidden>
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 3H4v14h5m-1-7h9m-4-4 4 4-4 4"/></svg>
@@ -60,8 +61,6 @@
     <section id="setup">
       <h1>连接到 TOS</h1>
       <form id="connect">
-        <label for="address">NAS 地址</label>
-        <input id="address" type="text" inputmode="url" placeholder="http://tnas.local:8181" autocomplete="url" spellcheck="false" required>
         <button id="connectBtn" class="primary">添加设备</button>
       </form>
     </section>
@@ -170,15 +169,16 @@
       <div id="deviceList"></div>
     </div>
     <form id="deviceEditor" hidden>
-      <label for="deviceAddress">NAS 地址</label>
-      <input id="deviceAddress" type="text" inputmode="url" placeholder="http://tnas.local:8181" autocomplete="url" spellcheck="false" required>
-      <label for="deviceAlias">设备别名（选填）</label>
-      <input id="deviceAlias" maxlength="80">
-      <section id="managedAccounts" aria-labelledby="accountsTitle" hidden>
-        <header><h3 id="accountsTitle">账户</h3><button type="button" id="addAccount">添加账户</button></header>
-        <ul id="accountList"></ul>
-      </section>
-      <p id="addressChange" hidden>更新地址会关闭这台设备的窗口。已保存的账户需重新登录。</p>
+      <div id="deviceFields">
+        <label class="compat" hidden><input id="autoSwitch" type="checkbox" aria-describedby="deviceAddressHint">局域网不可用时自动切换到 TPT 或 TRT</label>
+        <label for="deviceAlias">设备别名（选填）</label>
+        <input id="deviceAlias" maxlength="80">
+        <section id="managedAccounts" aria-labelledby="accountsTitle" hidden>
+          <header><h3 id="accountsTitle">账户</h3><button type="button" id="addAccount">添加账户</button></header>
+          <ul id="accountList"></ul>
+        </section>
+      </div>
+      <p id="addressChange" hidden>更新连接会关闭这台设备的窗口。已保存的账户需重新登录。</p>
       <div class="dialog-actions">
         <button type="button" class="error" id="removeDevice" hidden>移除设备</button>
         <button type="button" data-back>返回</button>
@@ -194,5 +194,22 @@
     </form>
     <p class="error" id="profileError" role="status"></p>
   </dialog>
+  <template id="connectionFields">
+    <div class="connection-fields">
+      <div class="address-kind" role="radiogroup" aria-label="设备连接方式">
+        <label><input type="radio" name="kind" value="address" checked>IP 或域名</label>
+        <label><input type="radio" name="kind" value="id">TNAS ID</label>
+      </div>
+      <input type="text" name="endpoint" autocapitalize="none" spellcheck="false" required>
+      <label class="remote-mode" hidden>远程线路
+        <select name="mode">
+          <option value="auto">自动选择</option>
+          <option value="tpt">TPT 直连</option>
+          <option value="trt">TRT 中继</option>
+        </select>
+      </label>
+      <p></p>
+    </div>
+  </template>
 </body>
 </html>

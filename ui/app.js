@@ -1,4 +1,4 @@
-import { profileManager } from "./profiles.js"
+import { localHost, profileManager } from "./profiles.js"
 
 const el = id => document.getElementById(id)
 const invoke = (name, args) => window.__TAURI__.core.invoke(name, args)
@@ -6,6 +6,12 @@ const kinds = { builtin: ["内置模块", "▦"], native: ["原生网页", "▤"
 let profile = null
 let entries = []
 let generation = 0
+let resolving, failedTpt
+let nextLocalCheck = 0
+
+function remoteId(target) {
+  return target.mode ? target.address : target.localFailure && target.onlineId
+}
 const stopping = new Map()
 const authenticating = new Set()
 
@@ -23,7 +29,7 @@ function render() {
   for (const app of visible) {
     const row = document.createElement("button")
     row.className = "row"
-    row.disabled = !app.enabled
+    row.disabled = !app.enabled || !!app.unavailable
     const [label, symbol] = kinds[app.kind]
     const glyph = document.createElement("span")
     glyph.className = "glyph"
@@ -43,10 +49,11 @@ function render() {
     names.append(name)
     row.title = label + " · " + app.id
     row.append(glyph, names)
-    if (!app.enabled) {
+    if (row.disabled) {
       const kind = document.createElement("span")
       kind.className = "kind"
-      kind.textContent = "已停用"
+      kind.textContent = app.enabled ? "需直连" : "已停用"
+      if (app.enabled) row.title = app.unavailable
       row.append(kind)
     }
     row.onclick = async () => {
@@ -140,7 +147,8 @@ function showState(state, otherAccount) {
   put("submitLogin", otp ? "验证" : "登录")
   put("resume", canReload ? "重新连接" : "打开设备验证 ↗")
   put("reason", title)
-  put("guidance", hint + (!el("signin").hidden && profile.address.startsWith("http:") ? " 当前连接使用 HTTP，请确认网络可信。" : ""))
+  const address = profile.endpoint || profile.address
+  put("guidance", hint + (!el("signin").hidden && address.startsWith("http:") ? " 当前连接使用 HTTP，请确认网络可信。" : ""))
   showPage()
 }
 
@@ -310,16 +318,57 @@ async function loadCatalog() {
   }
 }
 
+function showRoute(route) {
+  el("route").hidden = !profile
+  if (!profile) return
+  profile.endpoint = route?.url
+  profile.routeKind = route?.kind
+  if (remoteId(profile) && !route) {
+    put("route", "TNAS ID · " + remoteId(profile))
+    el("route").title = remoteId(profile)
+  } else {
+    const url = new URL(route?.url || profile.address)
+    const kind = route?.kind || (localHost(url.hostname) ? "局域网" : "互联网")
+    put("route", kind + " · " + url.host)
+    el("route").title = [url.origin, profile.localFailure, route?.fallback].filter(Boolean).join("\n")
+  }
+  updateAuthControls()
+}
+
+// Check for a return home without interrupting authentication or a pending action.
+async function checkReturnHome(target, run) {
+  if (!target.localFailure || Date.now() < nextLocalCheck || document.hidden) return
+  const busy = () => session?.clearing || el("clearDialog").open || el("password").value || !el("cancelVerify").hidden
+  if (busy()) return
+  nextLocalCheck = Date.now() + 60000
+  try {
+    await invoke("probe_local", { profile: target })
+    if (run === generation && !busy()) selectProfile(profiles.current(), true)
+  } catch { /* The saved LAN endpoint is still unavailable or belongs to another device. */ }
+}
+
 async function poll(action = "") {
   clearTimeout(timer)
   if (!profile || authenticating.has(profile.id)) return
   const run = ++generation
   const target = profile
   const active = document.hidden ? "apps" : page
+  let retryDelay
   try {
     const stop = stopping.get(target.id)
     if (stop) await stop
     if (run !== generation) return
+    if (remoteId(target) && !target.endpoint) {
+      showState("waiting")
+      put("guidance", (target.localFailure ? "局域网连接失败，正在尝试远程访问 · " : "正在解析 TNAS ID · ") + remoteId(target))
+      resolving ||= invoke("resolve_connection", { profile: target, failedTpt })
+      const route = await resolving
+      if (run !== generation) return
+      resolving = null
+      failedTpt = null
+      showRoute(route)
+      nextLocalCheck = Date.now() + 60000
+    }
     const data = await invoke("device_snapshot", { profile: target, page: active, action })
     if (run !== generation) return
     if (data?.state === "mismatch" ||
@@ -330,9 +379,14 @@ async function poll(action = "") {
     }
     if (data?.state !== "ready" || !data.scope) {
       showState(data?.state)
+      if (data?.state === "login") checkReturnHome(target, run)
       return
     }
-    profiles.recordIdentity(target.id, data.account, data.name)
+    if (!remoteId(target) && localHost(new URL(target.address).hostname)) {
+      profiles.recordIdentity(target.id, data.account, data.name, data.onlineId, data.deviceKey, data.onlineConnected)
+    } else {
+      profiles.recordIdentity(target.id, data.account, data.name)
+    }
     if (session?.scope !== data.scope) {
       clearAccount()
       session = { scope: data.scope }
@@ -347,13 +401,31 @@ async function poll(action = "") {
     showInbox(data.inbox)
     if (active === "overview") showOverview(data)
     if (page === "apps" && (action === "refresh" || (!catalogReady && Date.now() >= nextCatalog))) loadCatalog()
+    checkReturnHome(target, run)
   } catch (error) {
     if (run === generation) {
+      let hint = "稍后自动重试。"
+      if (remoteId(target)) {
+        resolving = null
+        failedTpt = target.mode !== "tpt" && target.routeKind === "TPT" ? String(error) : null
+        retryDelay = failedTpt ? 200 : 15000
+        if (failedTpt) hint = "正在尝试 TRT。"
+        else target.localFailure = null
+        resetSignIn()
+        showRoute(null)
+      } else if (target.onlineId && target.deviceKey && !target.localOnly) {
+        target.localFailure = String(error)
+        wasReady = false
+        retryDelay = 200
+        hint = "正在切换到 TNAS.online。"
+        resetSignIn()
+        showRoute(null)
+      }
       showState("offline")
-      put("guidance", String(error) + "。正在重试。")
+      put("guidance", String(error) + "。" + hint)
     }
   } finally {
-    if (run === generation) timer = setTimeout(poll, document.hidden ? 7000 : session && page === "apps" ? 3000 : 1200)
+    if (run === generation) timer = setTimeout(poll, retryDelay ?? (document.hidden ? 7000 : session && page === "apps" ? 3000 : 1200))
   }
 }
 
@@ -378,16 +450,22 @@ function resetSignIn() {
 
 function updateAuthControls() {
   const busy = !!profile && authenticating.has(profile.id)
-  for (const id of ["submitLogin", "logout", "logoutOther", "desktop", "cancelVerify"]) el(id).disabled = busy
+  for (const id of ["submitLogin", "logout", "logoutOther", "cancelVerify"]) el(id).disabled = busy
+  el("desktop").disabled = busy || !!(profile && remoteId(profile) && !profile.endpoint)
 }
 
-function selectProfile(next) {
+function selectProfile(next, reconnect = false) {
   const previous = profile
+  if (!reconnect && previous && previous.id === next?.id && previous.mode === next.mode && previous.localOnly === next.localOnly) {
+    Object.assign(previous, next)
+    return
+  }
   profile = next
-  if (previous?.id === next?.id) return
+  resolving = null
+  failedTpt = null
   generation++
   clearTimeout(timer)
-  if (previous) {
+  if (previous && (!remoteId(previous) || previous.endpoint)) {
     const stop = invoke("device_snapshot", { profile: previous, page: "stop", action: "" }).catch(() => {})
     stopping.set(previous.id, stop)
     stop.finally(() => { if (stopping.get(previous.id) === stop) stopping.delete(previous.id) })
@@ -397,7 +475,7 @@ function selectProfile(next) {
   if (!next) page = "apps"
   clearAccount()
   resetSignIn()
-  updateAuthControls()
+  showRoute(null)
   el("content").scrollTo(0, 0)
   if (next) {
     showState("waiting")
@@ -407,9 +485,10 @@ function selectProfile(next) {
   }
 }
 
+el("connect").oninput = () => status("")
 el("connect").onsubmit = event => {
   event.preventDefault()
-  try { profiles.addDevice(el("address").value); el("connect").reset() }
+  try { profiles.addDevice(); el("connect").reset() }
   catch (error) { status(String(error), true) }
 }
 for (const button of el("pages").children) button.onclick = () => {
@@ -423,7 +502,7 @@ for (const button of el("pages").children) button.onclick = () => {
 }
 el("search").oninput = () => { if (catalogReady) render() }
 el("unread").onchange = () => showInbox(session?.inbox)
-el("refresh").onclick = () => { status(""); poll("refresh") }
+el("refresh").onclick = () => { nextLocalCheck = 0; status(""); poll("refresh") }
 el("more").onclick = () => poll("more")
 el("clearNotifications").onclick = () => el("clearDialog").showModal()
 el("clearForm").onsubmit = async event => {
@@ -455,7 +534,7 @@ async function authenticate(command, args) {
   status(command === "sign_in" ? "正在验证…" : "正在退出…")
   try {
     await invoke(command, { profile: target, ...args })
-    if (profile?.id !== target.id) return
+    if (profile !== target) return
     if (command === "sign_out") {
       wasReady = false
       clearAccount()
@@ -463,7 +542,7 @@ async function authenticate(command, args) {
     }
     status("")
   } catch (error) {
-    if (profile?.id === target.id) status(String(error), true)
+    if (profile === target) status(String(error), true)
   }
   finally {
     authenticating.delete(target.id)
@@ -494,5 +573,8 @@ el("desktop").onclick = () => {
   invoke("connect", { profile: target }).catch(e => { if (profile?.id === target.id) status(String(e), true) })
 }
 el("resume").onclick = () => canReload ? poll("refresh") : el("desktop").click()
-document.addEventListener("visibilitychange", () => poll())
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) nextLocalCheck = 0
+  poll()
+})
 selectProfile(profiles.current())

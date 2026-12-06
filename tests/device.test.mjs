@@ -7,8 +7,9 @@ const code = ["catalog", "messages", "device"].map(file =>
   readFileSync(new URL(`../src-tauri/bridge/${file}.js`, import.meta.url), "utf8")
 ).join("\n")
 const inbox = "tosd/v1/msg-center", events = "tosd/v1/events"
+const onlinePath = "/v2/srv/online2/status"
 
-function fixture() {
+function fixture(detectOnline = false) {
   const nas = { account: "alice", state: true, sockets: [], now: 10000, requests: [] }
   const cookies = new Map([["X-Csrf-Token", "csrf"]])
   class Socket {
@@ -33,7 +34,7 @@ function fixture() {
       get cookie() { return [...cookies].map(pair => pair.join("=")).join("; ") },
       set cookie(s) { cookies.set(...s.split(";")[0].split("=")) }
     },
-    URL, AbortSignal, btoa, WebSocket: Socket, Date: { now: () => nas.now },
+    URL, AbortSignal, btoa, WebSocket: Socket, Date: { now: () => nas.now }, detectOnline,
     async fetch(path, options) {
       nas.requests.push([path, options.method])
       assert.equal(options.headers["X-Csrf-Token"], "csrf")
@@ -47,16 +48,20 @@ function fixture() {
         "/v2/desktop/init": { tosuser: nas.account, user_role: 1 },
         "/v2/system/board/system": [{ label: ["settings", "startTime"], value: "180" }],
         "/v2/system/board/storage": nas.volumes ?? [],
+        [onlinePath]: nas.online,
         "/v2/app/list": { install_list: {} },
         "/v2/desktop/list": [{ className: "files", path: "/files", name: ["apps","files"] }],
         "/v2/otp/checkcode": true
       }[path]
-      return { ok: true, headers: new Headers({ Date: "Sat, 05 Dec 2026 03:00:00 GMT" }),
+      const headers = new Headers({ Date: "Sat, 05 Dec 2026 03:00:00 GMT" })
+      if (path === "/v2/lang/tos") headers.set("X-Rsa-Token", "device-key")
+      if (path === onlinePath && nas.onlineDelay) await nas.onlineDelay
+      return { ok: true, headers,
         json: async () => ({ code: path !== nas.rejectedPath, is_login: nas.state === true,
           code_num: nas.state === "otp" ? 41 : 0, data }) }
     }
   }
-  const client = runInNewContext(code + '\ndeviceClient("https://nas.test/tos/")', env)
+  const client = runInNewContext(code + '\ndeviceClient("https://nas.test/tos/", detectOnline)', env)
   return { nas, client, read: async (page = "apps", action = "", account) =>
     JSON.parse(JSON.stringify(await client.snapshot(page, action, account))) }
 }
@@ -82,7 +87,7 @@ test("an OTP challenge cannot grant app access, and logout invalidates the scope
 })
 
 test("a session for another account cannot load profile data or clear notifications", async () => {
-  const { nas, client, read } = fixture()
+  const { nas, client, read } = fixture(true)
   nas.account = "bob"
   const snapshot = await read("messages", "refresh", "alice")
   assert.equal(snapshot.state, "mismatch")
@@ -93,10 +98,45 @@ test("a session for another account cannot load profile data or clear notificati
   await assert.rejects(client.catalog(false, snapshot.scope, "alice"))
   await assert.rejects(client.clearNotifications(snapshot.scope, "alice"))
   assert.ok(!nas.requests.some(([path, method]) =>
-    path === "/v2/desktop/list" || method === "PUT" || method === "DELETE"))
+    path === "/v2/desktop/list" || path === onlinePath || method === "PUT" || method === "DELETE"))
 
   await client.logout(snapshot.scope)
   assert.equal((await read("apps", "", "alice")).state, "login")
+})
+
+test("TNAS.online discovery distinguishes a disabled service from an unavailable one", async () => {
+  const { nas, read } = fixture(true)
+  nas.online = { code: 1, connect_status: 0, tnasid: "Home-NAS" }
+  const enabled = await read()
+  assert.equal(enabled.onlineId, "home-nas")
+  assert.equal(enabled.onlineConnected, false)
+  assert.equal(enabled.devicePublicKey, "device-key")
+
+  nas.online = { code: 0, tnasid: "Home-NAS" }
+  nas.rejectedPath = onlinePath
+  assert.equal((await read("apps", "refresh")).onlineId, undefined)
+  nas.rejectedPath = null
+  nas.now += 300000
+  await read()
+  const disabled = await read()
+  assert.equal(disabled.onlineId, "")
+  assert.equal(disabled.devicePublicKey, undefined)
+})
+
+test("a delayed online status cannot block the launcher or undo a newer binding", async () => {
+  const { nas, read } = fixture(true)
+  let finish
+  nas.online = { code: 0 }
+  nas.onlineDelay = new Promise(resolve => { finish = resolve })
+  assert.equal((await read()).state, "ready")
+  nas.onlineDelay = null
+  nas.online = { code: 2, connect_status: 2, tnasid: "new-nas" }
+  await read("apps", "refresh")
+  finish()
+  await new Promise(resolve => setImmediate(resolve))
+  const current = await read()
+  assert.equal(current.onlineId, "new-nas")
+  assert.equal(current.onlineConnected, true)
 })
 
 test("notification paging uses raw offsets and isolates accounts", async () => {

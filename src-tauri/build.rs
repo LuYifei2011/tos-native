@@ -7,6 +7,8 @@ fn main() {
         "clear_notifications",
         "sign_in",
         "sign_out",
+        "probe_local",
+        "resolve_connection",
         "forget_connection",
         "launch",
     ]);

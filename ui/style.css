@@ -95,7 +95,16 @@ label, .section-title { display: block; margin-bottom: 9px; font-size: 12px; fon
 input, button { font: inherit; }
 input { width: 100%; padding: 11px 13px; background: var(--field); border: 1px solid var(--border); border-radius: 6px; color: var(--text); }
 input::placeholder { color: var(--muted); opacity: 1; }
-#address { font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 14px; }
+.connection-fields { display: grid; gap: 10px; }
+.address-kind { display: flex; padding: 3px; background: var(--hover); border-radius: 8px; }
+.address-kind label { flex: 1; position: relative; margin: 0; padding: 6px; border: 1px solid transparent; border-radius: 6px; text-align: center; font-size: 13px; color: var(--button); cursor: pointer; }
+.address-kind label:has(:checked) { color: var(--heading); background: var(--field); border-color: var(--border); }
+.address-kind input { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; opacity: 0; }
+.address-kind label:has(:focus-visible) { outline: 2px solid var(--focus); }
+.connection-fields > input { min-width: 0; font-family: "IBM Plex Mono", ui-monospace, monospace; font-size: 14px; }
+.connection-fields p { margin: 0; font-size: 12px; line-height: 1.55; }
+.remote-mode { display: flex; align-items: center; gap: 12px; margin: 0; }
+.remote-mode select { min-width: 110px; min-height: 30px; padding: 3px 6px; font: inherit; font-size: 13px; font-weight: 400; color: var(--text); background: var(--field); border: 1px solid var(--border); border-radius: 6px; }
 button { cursor: pointer; background: transparent; color: var(--button); padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
 button:hover { background: var(--hover); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
@@ -168,7 +177,8 @@ aside button:focus-visible { outline-color: #8ab3a7; }
 .account-option[aria-current] { background: var(--glyph-bg); color: var(--glyph); font-weight: 620; }
 .account-option[aria-current]::after { content: ""; position: absolute; right: 10px; top: calc(50% - 5px); width: 5px; height: 9px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 #manageProfiles { flex: none; border-top: 1px solid var(--line); border-radius: 0 0 6px 6px; padding: 9px 10px 6px; }
-#connection { margin-top: auto; flex: none; border-top: 1px solid #426267; padding-top: 6px; display: flex; justify-content: space-between; align-items: center; }
+#connection { margin-top: auto; flex: none; border-top: 1px solid #426267; padding-top: 6px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+#route { flex: 0 0 100%; min-width: 0; padding: 5px; color: #c2d6d4; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #connection button { white-space: nowrap; padding: 7px 5px; font-size: 12px; min-height: 32px; }
 #desktop { flex: 1; }
 .page-title { display: flex; align-items: baseline; gap: 9px; }
@@ -247,10 +257,10 @@ dialog h2 { margin: 0; font-size: 18px; }
 #profileDialog .header-actions { align-items: center; gap: 10px; }
 #closeProfiles { margin: -5px -5px -5px 0; }
 #addDevice { margin: 0; padding: 8px 12px; }
-#profileListView { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 3px 0 3px; margin: 0 -3px; }
+#profileListView, #deviceFields { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 3px; margin: -3px; }
 #deviceEditor, #profileRemoval { margin-top: 16px; }
-#deviceEditor input + label { margin-top: 15px; }
-#deviceAddress { font-family: ui-monospace, monospace; font-size: 14px; }
+#deviceEditor { min-height: 0; display: flex; flex-direction: column; }
+#deviceFields > label { margin-top: 15px; }
 #addressChange { margin-bottom: 0; color: var(--warning); }
 .dialog-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 20px; }
 .dialog-actions .primary { margin-top: 0; padding: 9px 14px; }
@@ -269,3 +279,9 @@ dialog h2 { margin: 0; font-size: 18px; }
 #managedAccounts button { border: 0; font-size: 12px; }
 #profileError { margin: 12px 0 0; }
 #profileError:empty { display: none; }
+@media (max-height: 580px) {
+  #profileDialog { padding: 16px 20px; }
+  #deviceEditor { margin-top: 0; }
+  #deviceEditor input:not([type=radio]) { padding-block: 7px; }
+  #managedAccounts, #deviceEditor .dialog-actions { margin-top: 10px; }
+}
